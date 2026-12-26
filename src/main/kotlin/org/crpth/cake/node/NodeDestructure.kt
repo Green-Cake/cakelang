@@ -1,24 +1,22 @@
 package org.crpth.cake.node
 
-import org.crpth.cake.CakeList
+import org.crpth.cake.CakeSeq
+import org.crpth.cake.ISeq
+import org.crpth.cake.items
 import org.crpth.cake.CakeObject
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
 import org.crpth.cake.Variable
 
 class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: INode) : INode {
 
-    override fun getSymbol() = NodeSymbol.DESTRUCTURE
-
     override fun eval(runtime: CakeRuntime): Any {
         val v = init.evalAt(runtime)
-        val o = v as? CakeObject ?: throw RuntimeException("分解できるのはオブジェクトだけです: $v")
-
-        if(v is CakeList) {
+        if(v is ISeq && v !is CakeObject) {
 
             return destructList(runtime, v, names)
 
         } else {
+            val o = v as? CakeObject ?: throw RuntimeException("分解できるのはオブジェクトだけです: $v")
             if (o.values.size != names.size) throw RuntimeException(
                 "${o.type.label} のフィールドは ${o.values.size} 個ですが、名前が ${names.size} 個あります"
             )
@@ -31,7 +29,20 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
 
     }
 
-    private fun destructList(runtime: CakeRuntime, list: CakeList, names: List<String>): Any {
+    private fun destructList(runtime: CakeRuntime, seq: ISeq, names: List<String>): Any {
+
+        // (a, b, _rest): 先頭の要素だけを計算し、残りは計算しない
+        if (names.last().startsWith('_') && !names.first().startsWith('_')) {
+            val k = names.size - 1
+            seq.take(k).forEachIndexed { i, x -> runtime.scope.declare(names[i], Variable(mutable, CakeRuntime.typeOf(x), x)) }
+            if (names.last().length != 1) {
+                val rest = seq.slice(k, -1)
+                runtime.scope.declare(names.last().drop(1), Variable(mutable, CakeRuntime.typeOf(rest), rest))
+            }
+            return seq
+        }
+
+        val list = CakeSeq(seq.items())
 
         when {
             names.first().startsWith('_') -> {
@@ -39,7 +50,7 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
                 if(names.last().startsWith('_'))
                     throw RuntimeException("Illegal destruction grammar!")
 
-                val remain = CakeList(list.list.dropLast(names.size-1))
+                val remain = CakeSeq(list.list.dropLast(names.size-1))
 
                 if(names.first().length != 1)
                     runtime.scope.declare(names.first().drop(1), Variable(mutable, CakeRuntime.typeOf(remain), remain))
@@ -49,22 +60,44 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
                 }
 
             }
-            names.last().startsWith('_') -> {
+            else -> {
 
-                val remain = CakeList(list.list.drop(names.size-1))
+                if(names.count { it.startsWith('_') } != 1)
+                    throw RuntimeException("Illegal destruction grammar!")
 
-                if(names.last().length != 1)
-                    runtime.scope.declare(names.last().drop(1), Variable(mutable, CakeRuntime.typeOf(remain), remain))
+                val i = names.indexOfFirst { it.startsWith('_') }
 
-                list.list.take(names.size-1).forEachIndexed { index, any ->
-                    runtime.scope.declare(names[index], Variable(mutable, CakeRuntime.typeOf(any), any))
+                val firstName = names.take(i)
+                val restName = names.first{ it.startsWith('_') }.drop(1)
+                val lastSize = names.size - i - 1
+                val lastName = names.takeLast(lastSize)
+
+                val first = list.list.subList(0, i)
+                val rest = try {
+                    CakeSeq(list.list.subList(i, list.list.size-lastSize))
+                } catch (e: IndexOutOfBoundsException) {
+                    CakeSeq.EMPTY
+                }
+                val last = list.list.subList(list.list.size-lastSize, list.list.size)
+
+                first.forEachIndexed { index, any ->
+                    runtime.scope.declare(firstName[index], Variable(mutable, CakeRuntime.typeOf(any), any))
+                }
+
+                if(restName.isNotEmpty()) {
+                    runtime.scope.declare(restName, Variable(mutable, CakeRuntime.typeOf(rest), rest))
+                }
+
+                last.forEachIndexed { index, any ->
+                    runtime.scope.declare(lastName[index], Variable(mutable, CakeRuntime.typeOf(any), any))
                 }
 
             }
-            else -> throw RuntimeException("Illegal destruction grammar!")
         }
 
-        return list
+
+
+        return seq
 
     }
 

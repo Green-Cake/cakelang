@@ -1,7 +1,7 @@
 package org.crpth.cake.type
 
 import org.crpth.cake.CakeField
-import org.crpth.cake.CakeFunction
+import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.func
 import java.lang.reflect.Constructor
@@ -45,8 +45,8 @@ class WrapperTypeObject internal constructor(override val clazz: Class<*>, val p
 
         if (paramTypes.isEmpty()) return instantiate(emptyList())
         val pt = paramTypes[got.size]
-        val v = pt.coerce(arg) ?: throw RuntimeException(
-            "型が合いません: $label の ${got.size + 1}番目の引数は ${pt.label} ですが ${clazz.name} が渡されました"
+        val v = pt.coerce(arg) ?: toJavaArg(arg, pt.clazz) ?: throw RuntimeException(
+            "型が合いません: $label の ${got.size + 1}番目の引数は ${pt.label} ですが ${clazz.name} が渡されました（値: $arg）"
         )
         val next = got.plus(listOf(v))
         if (next.size == paramTypes.size) return instantiate(next)
@@ -76,6 +76,8 @@ class WrapperTypeObject internal constructor(override val clazz: Class<*>, val p
     }
 
     override fun toString() = "WrapperTypeObject(class=$clazz, params=$paramTypes)"
+
+    override fun assignableFrom(type: CakeType) = (type is JavaSimpleType && clazz.isAssignableFrom(type.clazz)) || (type is WrapperTypeObject && clazz.isAssignableFrom(type.clazz))
 
 }
 

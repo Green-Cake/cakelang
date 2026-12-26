@@ -1,16 +1,21 @@
 package org.crpth.cake
 
+import org.crpth.cake.compile.NodeTypeExpr
+import org.crpth.cake.compile.TypeExpr
+import org.crpth.cake.func.CakeArgument
 import org.crpth.cake.node.*
 import java.io.InputStream
+import java.util.Collections
+import java.util.WeakHashMap
 
-class CakeParser(input: InputStream, private val name: String = "<input>") {
+class CakeParser(input: InputStream, private val name: String = "<input>", private val uses: UseReader = UseReader.NONE) {
 
-    constructor(source: String, name: String = "<string>") :
-            this(source.byteInputStream(Charsets.UTF_8), name)
+    constructor(source: String, name: String = "<string>", uses: UseReader = UseReader.NONE) :
+            this(source.byteInputStream(Charsets.UTF_8), name, uses)
 
     object NodePositions {
         private val map: MutableMap<INode, SourcePos> =
-            java.util.Collections.synchronizedMap(java.util.WeakHashMap())
+            Collections.synchronizedMap(WeakHashMap())
 
         operator fun get(node: INode): SourcePos? = map[node]
         operator fun set(node: INode, pos: SourcePos?) {
@@ -20,10 +25,97 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
     private val src: String = input.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
 
-    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "fail")
+    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "trait", "impl", "enum", "match")
 
     private var pos = 0
+    // 囲んでいる関数の引数: $x の対象（"self" / "it"）。どちらでもなければ null
+    // 囲んでいる関数ごとに、$x の左辺になりうる名前（self という名前の引数と、暗黙の引数 it）
+    private val dollarSubjects = ArrayList<Set<String>>()
     private var depth = 0 // 丸括弧のネスト。>0 の間は改行を読み飛ばす
+    private var inTrait = false // trait { … } の直下: 値のない let m@型 を書ける
+    private var inImpl = false  // @Trait { … } の直下: impl let を書ける
+    // 型の本体の中のメソッドでは、フィールド名だけで self$field / it$field を書ける
+    //   fieldCtx … (フィールド名, その本体が始まったときの locals の深さ)
+    //   locals   … 囲んでいる関数ごとの、引数と let の名前（フィールド名を隠す）
+    private val fieldCtx = ArrayList<Pair<Set<String>, Int>>()
+    private val locals = ArrayList<MutableSet<String>>()
+
+    // ---- use java.awt.Color / use java.awt.* ----
+
+    /** 読んでいるブロック。params は、関数の本体ならその引数 */
+    private inner class Block(start: Int, val params: Set<String>) {
+        val classes = HashMap<String, String>()   // 名指しした名前 → クラス
+        val packages = ArrayList<String>()        // .* の前（パッケージかクラス）
+        val names by lazy { BlockNames.scan(src, start) }
+        val used by lazy { names.uses.flatMap { BlockNames.exported(it, uses) }.toSet() }
+    }
+    private val blocks = ArrayList<Block>()
+    private var bodyParams: Set<String> = emptySet() // 次に読むブロックの引数
+
+    /** use の後: a.b.Class か a.b.* */
+    private fun javaImport(): INode {
+        val at = pos
+        fun bad(msg: String): Nothing { pos = at; fail(msg) }
+        val segs = mutableListOf(identifier() ?: fail("use の後には、Java のクラス（use java.awt.Color、use java.awt.*）か、バッククォートで囲んだ .cake のパス（use `lib/math`）が必要です"))
+        var all = false
+        while (peek() == '.') {
+            pos++
+            if (peek() == '*') { pos++; all = true; break }
+            segs += identifier() ?: fail("'.' の後に名前か * が必要です")
+        }
+        if (segs == listOf("static")) bad("use static はありません。クラスを use して、Math.max のように書いてください")
+        val path = segs.joinToString(".")
+        val block = blocks.last()
+        if (all) {
+            val base = javaClassName(segs) ?: path.takeIf { JavaClasses.packageExists(it) } ?: bad("パッケージが見つかりません: $path")
+            if (base !in block.packages) block.packages += base
+            return NodeConst(Unit)
+        }
+        if (segs.size == 1) bad("$path: Java のクラスはパッケージから書いてください（.cake のファイルなら use `$path`）")
+        val cls = javaClassName(segs) ?: bad(
+            if (javaClassName(segs.dropLast(1)) != null) "$path はクラスではありません（static のメンバーは取り込めません）"
+            else "クラスが見つかりません: $path"
+        )
+        if (!JavaClasses.isPublic(cls)) bad("public なクラスではありません: $path")
+        val simple = segs.last()
+        block.classes[simple]?.let { if (it != cls) bad("$simple は、すでに use で取り込んでいます: ${it.replace('$', '.')}") }
+        if (simple in block.names.declared) bad("$simple は、このブロックで宣言している名前と重なっています: $path")
+        block.classes[simple] = cls
+        return NodeConst(Unit)
+    }
+
+    /** use で取り込んだクラスのうち、名前 name が指すもの。変数や型の名前として宣言されていれば null */
+    private fun importedClass(name: String): String? {
+        if (blocks.none { name in it.classes || (it.packages.isNotEmpty() && name[0].isUpperCase()) }) return null
+        val found = LinkedHashSet<String>()
+        if (name[0].isUpperCase()) for (b in blocks) for (p in b.packages) {
+            val c = if (JavaClasses.exists(p)) "$p$$name" else "$p.$name"
+            if (JavaClasses.isPublic(c)) found += c
+        }
+        if (found.isEmpty() && blocks.none { name in it.classes }) return null
+        for (b in blocks.asReversed()) {
+            if (name in b.params) return null
+            b.classes[name]?.let { return it }
+            if (name in b.names.declared || name in b.used) return null
+        }
+        if (name in JavaClasses.rootNames) return null
+        if (found.size > 1) fail("$name はどのクラスか決まりません（${found.joinToString("、") { it.replace('$', '.') }}）。使う方を use で名指ししてください")
+        return found.firstOrNull()
+    }
+
+    /** 取り込んだクラスの参照。Line2D.Double のように、続く名前が入れ子のクラスならそこまで読む */
+    private fun importedRef(name: String): INode? {
+        var cls = importedClass(name) ?: return null
+        while (peek() == '.' && src.getOrNull(pos + 1)?.isUpperCase() == true) {
+            var q = pos + 1
+            while (q < src.length && (src[q].isLetterOrDigit() || src[q] == '_')) q++
+            val inner = cls + "$" + src.substring(pos + 1, q)
+            if (!JavaClasses.isPublic(inner)) break
+            cls = inner
+            pos = q
+        }
+        return NodeClassRef(cls, typeArgs())
+    }
 
     fun parse(): NodeBlock {
         val block = statements(null)
@@ -43,6 +135,12 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
     // closing が null ならファイル末尾まで、'}' なら閉じ括弧の手前までを読む
     private fun statements(closing: Char?): NodeBlock {
+        blocks += Block(pos, bodyParams)
+        bodyParams = emptySet()
+        try { return statementList(closing) } finally { blocks.removeAt(blocks.size - 1) }
+    }
+
+    private fun statementList(closing: Char?): NodeBlock {
         val list = mutableListOf<INode>()
         while (true) {
             skipSeparators()
@@ -64,6 +162,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
     private fun statement(): INode = marked(::statementBody)
 
     private fun statementBody(): INode {
+        if (peek() == '@') return implBlock()
         val start = pos
         val word = identifier()
         if (word != null) {
@@ -75,7 +174,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
                     return NodeReturn(expr())
                 }
                 word == "use" -> {
-                    if (peek() != '`') fail("use の後にバッククォートで囲んだパスが必要です（例: use `lib/math`）")
+                    if (peek() != '`') return javaImport()
                     return NodeUse(backtickText("パス"))
                 }
                 word == "namespace" -> {
@@ -99,15 +198,18 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
                     for (n in path.dropLast(1).reversed()) node = NodeNamespace(n, NodeBlock(listOf(node)))
                     return node
                 }
+                word == "impl" -> {
+                    if (!inImpl) fail("impl は @Trait { … } の中でのみ使えます")
+                    val w = identifier()
+                    if (w != "let") fail("impl の後には let が必要です")
+                    skipWs()
+                    val d = letDecl(false) as? NodeVarDecl ?: fail("impl let には値が必要です")
+                    d.impl = true
+                    return d
+                }
                 word == "var" || word == "let" -> {
                     if (peek() == '(') return destructuring(word == "var")
-                    val name = identifier() ?: fail("変数名が必要です")
-                    if (name in keywords) fail("'$name' は変数名にできません")
-                    skipWs()
-                    if (peek() != ':') fail("':' が必要です")
-                    pos++
-                    skipAllWs()
-                    return NodeVarDecl(name, word == "var", expr())
+                    return letDecl(word == "var")
                 }
                 peek() == ':' -> { // 代入
                     if (word in keywords) fail("'$word' には代入できません")
@@ -121,12 +223,262 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         return expr()
     }
 
-    private fun destructuring(mutable: Boolean): INode {
+    /** let / var の後: 名前<型引数>@型: 値。trait の直下では「: 値」を省ける（実装する型が書くメンバー）*/
+    private fun letDecl(mutable: Boolean): INode {
+        val start = pos
+        val name = identifier() ?: fail("変数名が必要です")
+        if (name[0].isUpperCase() && (peek() == '.' || peek() == '[')) {
+            // let Maybe.Value[value]: v … パターンで受け取る（合わなければエラー）
+            pos = start
+            val p = pattern()
+            skipWs()
+            if (peek() != ':') fail("':' が必要です")
+            pos++
+            skipAllWs()
+            locals.lastOrNull()?.addAll(p.names())
+            return NodePatternDecl(p, expr())
+        }
+        if (name in keywords) fail("'$name' は変数名にできません")
+        skipWs()
+
+        val targs = typeArgs() ?: emptyList()
+        skipWs()
+        val ann = annotation()
+
+        if (peek() != ':') {
+            if (inTrait && ann != null && !mutable && targs.isEmpty()) return NodeAbstractMember(name, ann)
+            fail("':' が必要です")
+        }
+        pos++
+        skipAllWs()
+
+        locals.lastOrNull()?.add(name)
+        val init = expr()
+        if (init is NodeEnum) init.selfName = name
+        // let Maybe<T!>: enum { … } … <T!> は enum の型引数（オーバーロードではない）
+        if (init is NodeEnum && targs.isNotEmpty() && targs.all { it is NodeVar && it.findRoot && it.typeArgs == null }) {
+            return NodeVarDecl(name, mutable, emptyList(), init.withTypeParams(targs.map { (it as NodeVar).name }), ann)
+        }
+        return NodeVarDecl(name, mutable, targs, init, ann)
+    }
+
+    // ---- enum と match ----
+
+    /** enum { Variant[fields] { body } … } */
+    private fun enumBody(): INode {
+        skipWs()
+        if (peek() != '{') fail("enum の後には '{' が必要です")
+        pos++
+        val saved = depth
+        depth = 0
+        val variants = ArrayList<Pair<String, NodeRecordType>>()
+        while (true) {
+            skipSeparators()
+            if (peek() == '}') break
+            val at = pos
+            val name = identifier() ?: fail("バリアントの名前が必要です")
+            if (!name[0].isUpperCase()) fail("バリアントの名前は大文字で始めてください: $name")
+            if (variants.any { it.first == name }) fail("バリアントの名前が重複しています: $name")
+            skipWs()
+            val node = when (peek()) {
+                '[' -> recordType() as NodeRecordType
+                // フィールドの並び（リスト）はレコードのクラスのキーなので、バリアントごとに別のものにする
+                '{' -> NodeRecordType(ArrayList(), namespaceBody())
+                else -> NodeRecordType(ArrayList(), null)
+            }
+            node.pos = locate(at)
+            variants += name to node
+            skipWs()
+            val n = peek()
+            if (n != null && n != '\n' && n != ';' && n != '}') fail("予期しない文字 '$n'")
+        }
+        pos++ // '}'
+        depth = saved
+        return NodeEnum(variants)
+    }
+
+    /** match { パターン => 式 … } */
+    private fun matchBody(): INode {
+        skipWs()
+        if (peek() != '{') fail("match の後には '{' が必要です")
+        pos++
+        val saved = depth
+        depth = 0
+        val arms = ArrayList<Pair<Pattern, INode>>()
+        while (true) {
+            skipSeparators()
+            if (peek() == '}') break
+            val p = pattern()
+            skipWs()
+            if (!src.startsWith("=>", pos)) fail("'=>' が必要です")
+            pos += 2
+            skipAllWs()
+            locals += p.names().toMutableSet() // 受け取った名前は、フィールド名を隠す
+            val body = try { armBlock() ?: expr() } finally { locals.removeAt(locals.size - 1) }
+            arms += p to body
+            skipWs()
+            val n = peek()
+            if (n != null && n != '\n' && n != ';' && n != '}') fail("予期しない文字 '$n'")
+        }
+        if (arms.isEmpty()) fail("match には少なくとも1つの枝が必要です")
+        pos++ // '}'
+        depth = saved
+        return NodeMatch(arms)
+    }
+
+    /**
+     * 枝の本体が { 文; 文; … } のブロックなら読む（引数のある { x | … } は関数の値なので、普通の式として読む）。
+     * ブロックの後に ~ などが続くなら、{ … } を関数の値として書いた式なので、読み直す。
+     */
+    private fun armBlock(): INode? {
+        if (peek() != '{' || hasParams()) return null
+        val start = pos
+        val block = namespaceBody()
+        block.pos = locate(start)
+        skipWs()
+        val n = peek()
+        if (n == null || n == '\n' || n == ';' || n == '}') return block
+        pos = start
+        return null
+    }
+
+    /** '{' の後が、引数の宣言（a, b@型, (c, d) |）か。読み進めない */
+    private fun hasParams(): Boolean {
+        val start = pos
+        val saved = depth
+        depth = 0
+        pos++
+        try {
+            while (true) {
+                skipWs()
+                if (identifier() != null) {
+                    skipWs()
+                    if (peek() == '@') {
+                        // 型注釈: '|' か ',' まで読み飛ばす（括弧と <…> の中の ',' は数えない）
+                        var nest = 0
+                        while (true) {
+                            val c = peek() ?: return false
+                            when {
+                                c == '\n' || c == '{' || c == '}' || c == ';' -> return false
+                                c == '(' || c == '<' -> nest++
+                                c == ')' || (c == '>' && src[pos - 1] != '-') -> nest--
+                                nest == 0 && (c == ',' || c == '|') -> break
+                            }
+                            pos++
+                        }
+                    }
+                } else if (peek() != '(' || destructuringLeft(lookahead = true) == null) return false
+                skipAllWs()
+                if (peek() == ',') { pos++; continue }
+                return peek() == '|' && src.getOrNull(pos + 1) != '|'
+            }
+        } finally {
+            pos = start
+            depth = saved
+        }
+    }
+
+    /**
+     * パターン:
+     *   _                              … 何にでも合う
+     *   名前（小文字で始まる）         … 何にでも合い、その名前で受け取る
+     *   数 / "文字列" / true / false / unit
+     *   Maybe.Value[p, …] / Value[p, …] / Null … enum のバリアント（[...] を省くとフィールドは見ない）
+     */
+    private fun pattern(): Pattern {
+        skipWs()
+        val c = peek() ?: fail("パターンが必要です")
+        if (c == '"') return Pattern.Lit(string())
+        if (c.isDigit() || (c == '-' && src.getOrNull(pos + 1)?.isDigit() == true)) {
+            val neg = c == '-'
+            if (neg) pos++
+            val v = (number() as NodeConst).value
+            return Pattern.Lit(if (!neg) v else when (v) { is Int -> -v; is Double -> -v; is Long -> -v; is Float -> -v; else -> v })
+        }
+        val at = pos
+        val first = identifier() ?: fail("パターンが必要です")
+        when (first) {
+            "_" -> return Pattern.Wild
+            "true" -> return Pattern.Lit(true)
+            "false" -> return Pattern.Lit(false)
+            "unit" -> return Pattern.Lit(Unit)
+        }
+        if (!first[0].isUpperCase()) {
+            if (first in keywords) fail("'$first' は名前にできません")
+            return Pattern.Bind(first)
+        }
+        val path = mutableListOf(first)
+        while (peek() == '.' && src.getOrNull(pos + 1)?.isLetter() == true) {
+            pos++
+            path += identifier()!!
+        }
+        var prefix: INode? = null
+        if (path.size > 1) {
+            var node: INode = NodeVar.of(path[0], null).also { it.pos = locate(at) }
+            for (seg in path.subList(1, path.size - 1)) node = NodeMember(node, seg).also { it.pos = locate(at) }
+            prefix = node
+        }
+        var subs: List<Pattern>? = null
+        if (peek() == '[') {
+            pos++
+            val list = ArrayList<Pattern>()
+            skipAllWs()
+            if (peek() != ']') {
+                while (true) {
+                    list += pattern()
+                    skipAllWs()
+                    if (peek() == ',') { pos++; continue }
+                    break
+                }
+            }
+            if (peek() != ']') fail("']' が必要です")
+            pos++
+            subs = list
+        }
+        return Pattern.Variant(prefix, path.last(), subs)
+    }
+
+    /** trait { … } */
+    private fun traitBody(): INode {
+        skipWs()
+        if (peek() != '{') fail("trait の後には '{' が必要です")
+        val savedTrait = inTrait
+        val savedImpl = inImpl
+        inTrait = true
+        inImpl = false
+        val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
+        val abstracts = body.children.filterIsInstance<NodeAbstractMember>().map { it.name to it.type }
+        val defaults = body.children.filter { it !is NodeAbstractMember }
+        defaults.firstOrNull { it !is NodeVarDecl }?.let { fail("trait の中には let だけを書けます") }
+        return NodeTrait(abstracts, NodeBlock(defaults))
+    }
+
+    /** @Trait { impl let … } */
+    private fun implBlock(): INode {
+        pos++ // '@'
+        skipWs()
+        val trait = typeRef()
+        skipWs()
+        if (peek() != '{') fail("@${"trait"} の後には '{' が必要です")
+        val savedTrait = inTrait
+        val savedImpl = inImpl
+        inTrait = false
+        inImpl = true
+        val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
+        return NodeImpl(trait, body)
+    }
+
+    /** lookahead が true なら、名前の並びでなければ（{ (n - 1) ~ f } など）エラーにせず null を返す */
+    private fun destructuringLeft(lookahead: Boolean = false): List<String>? {
+
+        if(peek() != '(') return null
+
         pos++ // '('
         val names = mutableListOf<String>()
         while (true) {
             skipAllWs()
-            val n = identifier() ?: fail("名前が必要です")
+            val n = identifier() ?: return null
+            if (lookahead && (n in keywords || (n != "_" && n in names))) return null // { (true, a) ~ f } など
             if (n in keywords) fail("'$n' は変数名にできません")
             if (n != "_" && n in names) fail("名前が重複しています: $n")
             names += n
@@ -134,9 +486,18 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
             if (peek() == ',') { pos++; continue }
             break
         }
-        if (peek() != ')') fail("')' が必要です")
+
+        if (peek() != ')') { if (lookahead) return null; fail("')' が必要です") }
         pos++
         skipWs()
+        return names
+    }
+
+    private fun destructuring(mutable: Boolean): INode {
+
+        val names = destructuringLeft() ?: fail("名前が必要です")
+        locals.lastOrNull()?.addAll(names.map { it.removePrefix("_") })
+
         if (peek() != ':') fail("':' が必要です")
         pos++
         skipAllWs()
@@ -166,7 +527,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
     private fun expr2(): INode = marked(::expr2Body)
 
     private fun expr2Body(): INode {
-        var left = comparison()
+        var left = logicOr()
         while (true) {
             skipWs()
             when {
@@ -175,6 +536,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
                     pos++
                     val f = factor()
                     left = NodeCall(f, if (left is NodeTuple) left.items else listOf(left)).also { it.pos = locate(opAt) }
+                    skipWs()
+                    if (src.startsWith("&&", pos) || src.startsWith("||", pos))
+                        fail("&& と || は ~ より先に結び付くので、(値 ~ 関数) のように ( ) で囲んでください")
                 }
                 else -> {
                     return left
@@ -183,10 +547,38 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         }
     }
 
+    // a || b   … && より弱く、~ より強い
+    private fun logicOr(): INode = marked {
+        var left = logicAnd()
+        while (true) {
+            skipWs()
+            if (!src.startsWith("||", pos)) break
+            val at = pos
+            pos += 2
+            skipAllWs()
+            left = NodeLogic(left, logicAnd(), false).also { it.pos = locate(at) }
+        }
+        left
+    }
+
+    // a && b
+    private fun logicAnd(): INode = marked {
+        var left = comparison()
+        while (true) {
+            skipWs()
+            if (!src.startsWith("&&", pos)) break
+            val at = pos
+            pos += 2
+            skipAllWs()
+            left = NodeLogic(left, comparison(), true).also { it.pos = locate(at) }
+        }
+        left
+    }
+
     private fun comparison() = marked(::comparisonBody)
 
     private fun comparisonBody(): INode {
-        val left = additive()
+        val left = range()
         skipWs()
         val op = when {
             src.startsWith("!=", pos) -> "!="
@@ -198,7 +590,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
             else -> return left
         }
         pos += op.length
-        val right = additive()
+        val right = range()
         return when (op) {
             "=" -> NodeEq(left, right)
             "!=" -> NodeNeq(left, right)
@@ -208,6 +600,21 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
             ">=" -> NodeGe(left, right)
             else -> throw RuntimeException()
         }
+    }
+
+    // a..b（b を含む）と a..<b（b を含まない）。(a, b) ~ irange と (a, b - 1) ~ irange の書き換え
+    private fun range(): INode = marked {
+        val left = additive()
+        skipWs()
+        if (!src.startsWith("..", pos)) return@marked left
+        val at = locate(pos)
+        pos += 2
+        val until = peek() == '<'
+        if (until) pos++
+        skipAllWs()
+        val to = additive()
+        val last = if (until) NodeMinus(to, NodeConst(1)).also { it.pos = to.pos } else to
+        NodeCall(NodeVar.of("irange", null).also { it.pos = at }, listOf(left, last)).also { it.pos = at }
     }
 
     private fun additive() = marked(::additiveBody)
@@ -229,11 +636,18 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
     private fun factorBody(): INode {
         skipAllWs() // 演算子の直後は改行OK
-        if (peek() == '-') {
-            pos++
-            return NodeMinus(NodeConst(0), factor())
+        return when {
+            peek() == '-' -> {
+                pos++
+                NodeMinus(NodeConst(0), factor())
+            }
+            else -> {
+                val base = member(primary())
+                // R[title: "x"] … 型 R の値のコピーを作る関数
+                if (peek() == '[' && (base is NodeVar || base is NodeMember) && isCopyLiteral()) trailing(copyLiteral(base))
+                else trailing(base)
+            }
         }
-        return trailing(member(primary()))
     }
 
     private fun typeArgs(): List<INode>? {
@@ -244,7 +658,10 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         if (peek() != '>') {
             while (true) {
                 skipAllWs()
-                params += typeRef()
+                val at = pos
+                val t = typeRef()
+                // <Int?> … Maybe<Int>
+                params += if (peek() != '?') t else { pos = at; NodeTypeExpr(typeExpr()).also { it.pos = locate(at) } }
                 skipAllWs()
                 if (peek() == ',') { pos++; continue }
                 break
@@ -294,7 +711,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
             skipWs()
             left = when (peek()) {
                 '#' -> { pos++; NodeGetter(left, factor()) }
-                '&' -> { pos++; NodeCompose(left, factor()) }
+                '&' -> if (src.startsWith("&&", pos)) return left else { pos++; NodeCompose(left, factor()) }
                 '*' -> { pos++; NodeTimes(left, factor()) }
                 '/' -> { pos++; NodeDiv(left, factor()) }
                 '%' -> { pos++; NodeMod(left, factor()) }
@@ -310,43 +727,105 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
         // 引数宣言 `a, b, c |` の先読み
         val start = pos
-        val params = mutableListOf<String>()
+
+        val params = mutableListOf<CakeArgument>()
+        val paramTypes = mutableListOf<TypeExpr?>()
         var ok = false
         while (true) {
-            skipAllWs()
-            val name = identifier() ?: break
-            params += name
+
+            skipWs()
+            val name = identifier()
+
+            params +=
+                if(name == null)
+                    CakeArgument.Destructuring(destructuringLeft(lookahead = true) ?: break)
+                else
+                    CakeArgument.Single(name)
+            skipWs()
+            paramTypes += if (name != null) annotation() else null
+
             skipAllWs()
             if (peek() == ',') { pos++; continue }
-            ok = peek() == '|'
+            ok = peek() == '|' && src.getOrNull(pos + 1) != '|' // a || b は引数の宣言ではない
             break
         }
         if (ok) {
             pos++ // '|' を消費
             for ((i, p) in params.withIndex()) {
-                if (p == "self") {
-                    if (i != 0) fail("self は最初の引数にだけ使えます")
-                } else if (p in keywords) {
-                    fail("'$p' は引数名にできません")
+                when (p) {
+                    is CakeArgument.Single -> {
+                        if (p.name == "self") {
+                            if (i != params.size - 1) fail("self は最後の引数にだけ使えます")
+                        } else if (p.name in keywords) {
+                            fail("'${p.name}' は引数名にできません")
+                        }
+                    }
+                    is CakeArgument.Destructuring -> {
+                        p.names.firstOrNull { it in keywords }?.let { fail("'$it' は引数名にできません") }
+                    }
+                    else -> {}
                 }
-                if (p in params.subList(0, i)) fail("引数名が重複しています: $p")
+
+                val paramNames = params.asSequence().flatMap { p ->
+                    when(p) {
+                        is CakeArgument.Destructuring -> p.names
+                        is CakeArgument.Single -> listOf(p.name)
+                        CakeArgument.Void -> emptyList()
+                    }
+                }
+                if (paramNames.hasDuplicate()) {
+                    val seen = HashSet<String>()
+                    fail("引数名が重複しています: ${paramNames.first { !seen.add(it) }}")
+                }
+
             }
         } else {
             params.clear()
+            paramTypes.clear()
             pos = start
         }
 
-        val body = statements('}')
+        val last = params.lastOrNull()
+        locals += params.flatMap { p ->
+            when (p) {
+                is CakeArgument.Single -> listOf(p.name)
+                is CakeArgument.Destructuring -> p.names.map { it.removePrefix("_") }
+                else -> emptyList()
+            }
+        }.toMutableSet()
+        dollarSubjects += when {
+            last == null -> setOf("it")
+            params.any { it is CakeArgument.Single && it.name == "self" } -> setOf("self")
+            else -> emptySet()
+        }
+        val savedTrait = inTrait
+        val savedImpl = inImpl
+        inTrait = false
+        inImpl = false
+        bodyParams = params.flatMap { p ->
+            when (p) {
+                is CakeArgument.Single -> listOf(p.name)
+                is CakeArgument.Destructuring -> p.names.map { it.removePrefix("_") }
+                else -> emptyList()
+            }
+        }.toSet()
+        val body = try { statements('}') } finally {
+            locals.removeAt(locals.size - 1)
+            dollarSubjects.removeAt(dollarSubjects.size - 1)
+            inTrait = savedTrait
+            inImpl = savedImpl
+        }
         depth = saved
         pos++ // '}' を消費
 
         if (params.isEmpty()) return NodeFunction(body) // 暗黙の it
 
         // { x, y, z | body } -> { x | { y | { z | body } } }
-        var node = NodeFunction(body, params.last())
-        for (p in params.dropLast(1).reversed()) {
-            node = NodeFunction(NodeBlock(listOf(node)), p)
+        var node = NodeFunction(body, params.last(), paramTypes.last())
+        for (i in params.indices.reversed().drop(1)) {
+            node = NodeFunction(NodeBlock(listOf(node)), params[i], paramTypes[i])
         }
+        node.arity = params.size
         return node
     }
 
@@ -354,8 +833,16 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
     private fun primaryBody(): INode {
         return when (val c = peek()) {
+            '$' -> {
+                val at = pos // '.' または '$' の位置
+                pos++
+                val name = identifier() ?: fail("'$' の後に名前が必要です")
+                val targs = typeArgs()
+                // $x は self$x か it$x（self に x がなければ it）
+                NodeDollar(dollarSubject(name, at), name, targs).also { it.pos = locate(at) }
+            }
             '`' -> classRef()
-            '[' -> recordType()
+            '[' -> if (isCopyLiteral()) copyLiteral(null) else recordType()
             '#' -> {
 
                 pos++
@@ -364,24 +851,21 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
 
                 pos++
                 depth++
-                val first = expr()
+                val items = mutableListOf<INode>()
                 skipWs()
-                val result: INode
-                if (peek() == ',') {
-                    val items = mutableListOf(first)
+                if (peek() != ')') {
+                    items += expr()
+                    skipWs()
                     while (peek() == ',') {
                         pos++
                         items += expr()
                         skipWs()
                     }
-                    result = NodeList(items)
-                } else {
-                    result = first
                 }
                 if (peek() != ')') fail("')' が必要です")
                 depth--
                 pos++
-                result
+                NodeSeq(items)
 
             }
             '(' -> {
@@ -414,13 +898,86 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
                     when (val name = identifier()!!) {
                         "true" -> NodeConst(true)
                         "false" -> NodeConst(false)
-                        "var", "let", "use, namespace", "return" -> fail("'$name' は文の先頭でのみ使えます")
-                        else -> NodeVar.of(name)
+                        "var", "let", "use", "namespace", "return", "impl" -> fail("'$name' は文の先頭でのみ使えます")
+                        "trait" -> traitBody()
+                        "enum" -> enumBody()
+                        "match" -> matchBody()
+                        else -> fieldRef(name) ?: importedRef(name) ?: javaClassRef(name) ?: NodeVar.of(name, typeArgs())
                     }
                 } else {
                     fail("予期しない文字 '${c ?: "EOF"}'")
                 }
             }
+        }
+    }
+
+    // ---- バッククォートなしの Java のクラス（java.lang.Integer.parseInt など）----
+
+    /**
+     * 小文字で始まる名前 first の後に .名前 が続き、その先頭の部分が Java のクラスの完全な名前になるなら、
+     * クラスの参照（`java.lang.Integer` と同じ）。いちばん長く一致するものを選び、残り（.parseInt など）は普通のメンバー。
+     * first が引数や let の名前なら、そちらを優先する。
+     */
+    private fun javaClassRef(first: String): INode? {
+        if (!first[0].isLowerCase() || first.endsWith("!") || peek() != '.') return null
+        if (locals.any { first in it }) return null
+        val segs = mutableListOf(first)
+        val ends = mutableListOf<Int>()
+        var p = pos
+        while (p < src.length && src[p] == '.' && src.getOrNull(p + 1)?.let { it.isLetter() || it == '_' } == true) {
+            var q = p + 1
+            while (q < src.length && (src[q].isLetterOrDigit() || src[q] == '_')) q++
+            segs += src.substring(p + 1, q)
+            ends += q
+            p = q
+        }
+        for (k in segs.size downTo 2) {
+            val name = javaClassName(segs.subList(0, k)) ?: continue
+            pos = ends[k - 2]
+            return NodeClassRef(name, typeArgs())
+        }
+        return null
+    }
+
+    /** 名前の並びが Java のクラスなら、その名前（入れ子のクラスは java.util.Map.Entry → java.util.Map$Entry）*/
+    private fun javaClassName(segs: List<String>): String? {
+        val dotted = segs.joinToString(".")
+        if (classExists(dotted)) return dotted
+        val i = segs.indexOfFirst { it[0].isUpperCase() }
+        if (i >= 0 && i < segs.size - 1) {
+            val nested = segs.take(i + 1).joinToString(".") + "$" + segs.drop(i + 1).joinToString("$")
+            if (classExists(nested)) return nested
+        }
+        return null
+    }
+
+    private fun classExists(name: String): Boolean = JavaClasses.exists(name)
+
+    /** 型の本体のメソッドの中で、フィールド名だけを書いたら self$field / it$field */
+    private fun fieldRef(name: String): INode? {
+        val (fields, base) = fieldCtx.lastOrNull() ?: return null
+        if (name !in fields || locals.size <= base) return null
+        if (locals.subList(base, locals.size).any { name in it }) return null // 引数や let が隠している
+        if (peek() == '<') return null
+        val subject = dollarSubject(name, pos) ?: return null
+        return NodeDollar(subject, name)
+    }
+
+    /**
+     * 左辺を省いた $name の左辺。まず self（self という名前の引数）を探し、
+     * self がないか、self に name というフィールドや関数がなければ it（暗黙の引数）。
+     * 名前を書いた引数（{ t | … } の t）は関係しない。
+     */
+    private fun dollarSubject(name: String, at: Int): INode? {
+        val hasSelf = dollarSubjects.any { "self" in it }
+        val hasIt = dollarSubjects.any { "it" in it }
+        val p = locate(at)
+        fun v(n: String) = NodeVar.of(n, null).also { it.pos = p }
+        return when {
+            hasSelf && hasIt -> NodeDollarSubject(v("self"), v("it"), name).also { it.pos = p }
+            hasSelf -> v("self")
+            hasIt -> v("it")
+            else -> null
         }
     }
 
@@ -435,27 +992,95 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         return text
     }
 
-
     private fun classRef(): INode {
         val name = backtickText("クラス名")
         return NodeClassRef(name, typeArgs())
     }
 
-    // primary = ... | '[' NAME '@' primary (',' NAME '@' primary)* ']'
+    /** '[' の後が「名前:」か「名前$名前:」か（[title: "x"]、[look$bins: 5]）。読み進めない */
+    private fun isCopyLiteral(): Boolean {
+        val start = pos
+        pos++
+        skipAllWs()
+        var r = identifier() != null
+        while (r && peek() == '$') { pos++; r = identifier() != null }
+        r = r && run { skipAllWs(); peek() == ':' }
+        pos = start
+        return r
+    }
+
+    /** [名前: 値, 名前$名前: 値, …] … レコードのコピー。a$b: v は、a の中のレコードの b を置き換える */
+    private fun copyLiteral(type: INode?): INode {
+        val at = pos
+        pos++ // '['
+        depth++
+        val fields = LinkedHashMap<String, Any>() // 値の式か、入れ子の LinkedHashMap
+        while (true) {
+            skipWs()
+            val path = mutableListOf(identifier() ?: fail("フィールド名が必要です"))
+            while (peek() == '$') { pos++; path += identifier() ?: fail("フィールド名が必要です") }
+            var group = fields
+            for (seg in path.dropLast(1)) {
+                @Suppress("UNCHECKED_CAST")
+                group = group.getOrPut(seg) { LinkedHashMap<String, Any>() } as? LinkedHashMap<String, Any>
+                    ?: fail("フィールド名が重複しています: ${path.joinToString("$")}")
+            }
+            if (path.last() in group) fail("フィールド名が重複しています: ${path.joinToString("$")}")
+            skipWs()
+            if (peek() != ':') fail("':' が必要です")
+            pos++
+            skipAllWs()
+            group[path.last()] = expr()
+            skipWs()
+            if (peek() == ',') { pos++; continue }
+            break
+        }
+        if (peek() != ']') fail("']' が必要です")
+        depth--
+        pos++
+        return copyNode(type, fields, locate(at))
+    }
+
+    private fun copyNode(type: INode?, fields: Map<String, Any>, at: SourcePos): NodeCopy {
+        @Suppress("UNCHECKED_CAST")
+        val fs = fields.map { (name, v) ->
+            name to (v as? INode ?: NodeNestedCopy(copyNode(null, v as Map<String, Any>, at)).also { it.pos = at })
+        }
+        return NodeCopy(type, fs).also { it.pos = at }
+    }
+
+    // primary = ... | '[' フィールド (',' フィールド)* ']'
+    // フィールド = ('impl' '<' trait '>')? NAME '@' 型
     private fun recordType(): INode {
         pos++ // '['
         depth++ // 角括弧の中は改行を許可
         val fields = mutableListOf<Pair<String, INode>>()
+        val impls = mutableListOf<Pair<INode, String>>()
         while (true) {
             skipWs()
-            val name = identifier() ?: fail("フィールド名が必要です")
+            var name = identifier() ?: fail("フィールド名が必要です")
+            if (name == "impl") {
+                // impl<Trait> x@型 … trait のメンバー x を、このフィールドで実装する
+                skipWs()
+                if (peek() != '<') fail("impl の後には <trait> が必要です（例: impl<T> x@Int）")
+                pos++
+                skipAllWs()
+                val trait = typeRef()
+                skipAllWs()
+                if (peek() != '>') fail("'>' が必要です")
+                pos++
+                skipWs()
+                name = identifier() ?: fail("フィールド名が必要です")
+                impls += trait to name
+            }
             if (name in keywords) fail("'$name' はフィールド名にできません")
             if (fields.any { it.first == name }) fail("フィールド名が重複しています: $name")
             skipWs()
             if (peek() != '@') fail("'@' で型を指定してください")
             pos++
             skipWs()
-            fields += name to typeRef()
+            val at = pos
+            fields += name to NodeTypeExpr(typeExpr()).also { it.pos = locate(at) }
             skipWs()
             if (peek() == ',') { pos++; continue }
             break
@@ -464,8 +1089,95 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         depth--
         pos++ // ']'
         skipWs()
-        val body = if (peek() == '{') namespaceBody() else null
-        return NodeRecordType(fields, body)
+        val body = if (peek() == '{') {
+            fieldCtx += fields.map { it.first }.toSet() to locals.size
+            try { namespaceBody() } finally { fieldCtx.removeAt(fieldCtx.size - 1) }
+        } else null
+        return NodeRecordType(fields, body, impls)
+    }
+
+    // ---- 型 ----
+    //   型   = 単項 ('->' 型)?            右結合: A -> B -> C = A -> (B -> C)
+    //   単項 = 名前 '!'                   型引数（T!）
+    //        | 名前 ('.' 名前)* ('<' 型 (',' 型)* '>')?
+    //        | '(' 型 ')'
+    //        | 単項 '?'                 Maybe<型>
+    //        | '`' クラス名 '`'
+
+    /** '@' 型 があれば読む（let の型注釈、引数の型注釈） */
+    private fun annotation(): TypeExpr? {
+        if (peek() != '@') return null
+        pos++
+        skipWs()
+        val t = typeExpr()
+        skipWs()
+        return t
+    }
+
+    private fun typeExpr(): TypeExpr {
+        val at = pos
+        val left = typeUnary()
+        skipWs()
+        if (src.startsWith("->", pos)) {
+            pos += 2
+            skipAllWs()
+            return TypeExpr.Fn(left, typeExpr(), locate(at))
+        }
+        return left
+    }
+
+    private fun typeUnary(): TypeExpr {
+        val at = pos
+        var t = typeAtom()
+        while (peek() == '?') { pos++; t = TypeExpr.Name(listOf("Maybe"), listOf(t), false, locate(at)) } // T? … Maybe<T>
+        return t
+    }
+
+    private fun typeAtom(): TypeExpr {
+        val at = pos
+        return when (peek()) {
+            '(' -> {
+                pos++
+                skipAllWs()
+                val t = typeExpr()
+                skipAllWs()
+                if (peek() != ')') fail("')' が必要です")
+                pos++
+                t
+            }
+            '`' -> TypeExpr.JClass(backtickText("クラス名"), locate(at))
+            else -> {
+                val first = identifier() ?: fail("型が必要です")
+                if (first.endsWith("!")) return TypeExpr.Name(listOf(first.dropLast(1)), emptyList(), true, locate(at))
+                val path = mutableListOf(first)
+                while (peek() == '.' && src.getOrNull(pos + 1)?.let { it.isLetter() || it == '_' } == true) {
+                    pos++
+                    path += identifier()!!.also { if (it.endsWith("!")) fail("型引数 $it は単独で書いてください") }
+                }
+                // java.util.List のような、小文字で始まる Java のクラスの完全な名前
+                if (path.size >= 2 && path[0][0].isLowerCase()) javaClassName(path)?.let { return TypeExpr.JClass(it, locate(at)) }
+                // use で取り込んだクラス（Map.Entry のような入れ子も）
+                importedClass(path[0])?.let { c ->
+                    val full = (listOf(c) + path.drop(1)).joinToString("$")
+                    if (!JavaClasses.isPublic(full)) { pos = at; fail("クラスが見つかりません: ${path.joinToString(".")}") }
+                    return TypeExpr.JClass(full, locate(at))
+                }
+                val args = mutableListOf<TypeExpr>()
+                if (peek() == '<') {
+                    pos++
+                    while (true) {
+                        skipAllWs()
+                        args += typeExpr()
+                        skipAllWs()
+                        if (peek() == ',') { pos++; continue }
+                        break
+                    }
+                    if (peek() != '>') fail("'>' が必要です")
+                    pos++
+                }
+                TypeExpr.Name(path, args, false, locate(at))
+            }
+        }
     }
 
     private fun number(): INode {
@@ -475,10 +1187,21 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
         if (peek() == '.' && pos + 1 < src.length && src[pos + 1].isDigit()) {
             pos++
             while (peek()?.isDigit() == true) pos++
-            return NodeConst(src.substring(start, pos).toDouble())
+            val text = src.substring(start, pos)
+            if (suffix('f')) return NodeConst(text.toFloat()) // 1.5f
+            return NodeConst(text.toDouble())
         }
         val text = src.substring(start, pos)
+        if (suffix('f')) return NodeConst(text.toFloat())
+        if (suffix('L')) return NodeConst(text.toLongOrNull() ?: fail("Longの範囲外です: $text")) // 10L
         return NodeConst(text.toIntOrNull() ?: fail("Intの範囲外です: $text"))
+    }
+
+    /** 数の直後の L / f（その後に名前が続かないとき）*/
+    private fun suffix(c: Char): Boolean {
+        if (peek() != c || src.getOrNull(pos + 1)?.let { it.isLetterOrDigit() || it == '_' } == true) return false
+        pos++
+        return true
     }
 
     private fun string(): String {
@@ -591,6 +1314,6 @@ class CakeParser(input: InputStream, private val name: String = "<input>") {
     }
 
     private fun fail(msg: String): Nothing =
-        throw RuntimeException("パースエラー (${locate(pos)}): $msg")
+        throw CakeError("パースエラー: $msg", locate(pos))
 
 }

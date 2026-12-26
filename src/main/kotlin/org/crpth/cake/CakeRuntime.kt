@@ -1,13 +1,14 @@
 package org.crpth.cake
 
-import org.crpth.cake.CakeList.Companion.EMPTY
+import org.crpth.cake.CakeSeq.Companion.EMPTY
+import org.crpth.cake.func.CakeFunction
+import org.crpth.cake.func.run
+import org.crpth.cake.func.tailFunc
 import org.crpth.cake.node.INode
-import org.crpth.cake.node.NodeBlock
 import org.crpth.cake.node.NodeConst
-import org.crpth.cake.node.NodeFunction
 import org.crpth.cake.node.NodePlus
-import org.crpth.cake.node.NodeVarDecl
 import org.crpth.cake.node.evalAt
+import org.crpth.cake.type.BuiltinMaybe
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeTypeObject
 import org.crpth.cake.type.JavaSimpleType
@@ -17,13 +18,6 @@ import java.io.InputStream
 import java.util.stream.BaseStream
 import java.util.stream.Stream
 import kotlin.random.Random
-import kotlin.streams.toList
-
-inline fun func(crossinline block: (arg: Any)->Any) = object : CakeFunction {
-    override fun run(arg: Any) = block(arg)
-}
-
-fun Any.runF(arg: Any) = (this as CakeFunction).run(arg)
 
 class CakeRuntime(
     var baseDir: File = File("."),   // 相対パスの use の基準
@@ -32,27 +26,38 @@ class CakeRuntime(
 
     companion object {
 
-        inline fun <reified T> wrapClass(clazz: Class<*> = T::class.java) = JavaSimpleType(clazz)
-
+        val AnyType = wrapClass<Any>()
         val IntType = wrapClass<Int>()
         val DoubleType = wrapClass<Double>()
         val StringType = wrapClass<String>()
         val BoolType = wrapClass<Boolean>()
+        val LongType = JavaSimpleType(Long::class.javaObjectType)
+        val FloatType = JavaSimpleType(Float::class.javaObjectType)
+        val ShortType = JavaSimpleType(Short::class.javaObjectType)
+        val ByteType = JavaSimpleType(Byte::class.javaObjectType)
+        val CharType = JavaSimpleType(Char::class.javaObjectType)
         val FunctionType = wrapClass<CakeFunction>()
         val UnitType = wrapClass<Unit>()
-        val FailType = wrapClass<Fail>()
+        val DictType = wrapClass<CakeDictionary>()
+        val NothingType = JavaSimpleType(Nothing::class.java)
+
+        /** var の型: enum のバリアントの値なら、その enum（ほかのバリアントも代入できる）*/
+        fun varTypeOf(v: Any): CakeType = (v as? CakeObject)?.type?.enumOf ?: typeOf(v)
 
         fun typeOf(v: Any): CakeType = when (v) {
-            is Int -> IntType
-            is Double -> DoubleType
-            is String -> StringType
-            is Boolean -> BoolType
             is CakeObject -> v.type
-            is CakeFunction -> FunctionType
-            is Unit -> UnitType
-            is Fail -> FailType
+            is ISeq -> CakeSeq.Type
             else -> JavaSimpleType(v::class.java)
         }
+
+        fun memberTypeOf(v: Any): CakeType = when (v) {
+            is CakeObject -> v.type
+            is ISeq -> CakeSeq.Type
+            is CakeFunction -> wrapperOf(CakeFunction::class.java)
+            else -> wrapperOf(v.javaClass)
+        }
+
+        fun wrapperOf(clazz: Class<*>): JavaSimpleType = JavaSimpleType(clazz.boxed())
 
     }
 
@@ -66,6 +71,9 @@ class CakeRuntime(
         }
     }
 
+    /** コンパイル済みコードの、1回だけ実行される領域の let の表 */
+    @JvmField var cakeGlobals: Array<Any?> = arrayOfNulls(0)
+
     var isLoadingPrelude = false
         private set
 
@@ -73,17 +81,10 @@ class CakeRuntime(
     val rootScope = scope   // グローバルスコープ。Class ごとの namespace の親
     private val classNamespaces = HashMap<Class<*>, CakeNamespace>()
 
-    // 値のメンバーを探すための型
-    fun memberTypeOf(v: Any): NamespaceOwner = when (v) {
-        is CakeObject -> v.type
-        is CakeFunction -> wrapperOf(CakeFunction::class.java)
-        else -> wrapperOf(v.javaClass)
-    }
-
-    fun wrapperOf(clazz: Class<*>): JavaSimpleType = JavaSimpleType(clazz.boxed())
-
+    /** 配列と a..b の範囲では、Seq の関数が使える（arr$map など）*/
     fun classNamespace(clazz: Class<*>): CakeNamespace =
-        classNamespaces.getOrPut(clazz.boxed()) {
+        if (isSeqLike(clazz)) CakeSeq.Type.namespace(this)
+        else classNamespaces.getOrPut(clazz.boxed()) {
             CakeNamespace({ clazz.boxed().simpleName }, rootScope, self = wrapperOf(clazz))
         }
 
@@ -107,40 +108,30 @@ class CakeRuntime(
 
     init {
 
-        val pass = func { }
-
         //
 
-        CakeList.Type = object : CakeTypeObject(emptyList(), this.scope) {
-
-            override val label: String = "List"
-
-            @Suppress("UNCHECKED_CAST")
-            override fun coerce(v: Any): Any? = when (v) {
-                is CakeList -> v
-                is Collection<*> -> CakeList(v.toList() as List<Any>)
-                else -> null
-            }
-
-            override fun run(arg: Any) = EMPTY
-
-        }
+        CakeSeq.Type = org.crpth.cake.type.SeqTrait(this, this.scope)
 
         val types = mapOf(
+            AnyType to "_",
             IntType to "Int",
             DoubleType to "Double",
             StringType to "String",
             BoolType to "Bool",
+            LongType to "Long",
+            FloatType to "Float",
+            ShortType to "Short",
+            ByteType to "Byte",
+            CharType to "Char",
             FunctionType to "Function",
-            CakeList.Type to "List",
+            CakeSeq.Type to "Seq",
             UnitType to "Unit",
-            FailType to "Fail"
+            DictType to "Dict"
         )
+
         for ((t, n) in types) define(n, t)
 
         scope.declare("unit", Variable(false, UnitType, Unit))
-
-        scope.declare("fail", Variable(false, UnitType, Fail))
 
         define("out", out)
 
@@ -149,68 +140,56 @@ class CakeRuntime(
         })
 
         define("if", func { whenTrue ->
-
-            func { arg1 ->
-
-                if(arg1 is Boolean) {
-
-                    if(arg1)
-                        (whenTrue as CakeFunction).run(null)
-
-                    else
-                        Fail
-
-                } else func { cond ->
-
-                    if(cond == true)
-                        (whenTrue as CakeFunction).run(null)
-                    else
-                        (arg1 as CakeFunction).run(null)
-
+            val thenFn = whenTrue as CakeFunction
+            tailFunc { arg1 ->
+                if (arg1 is Boolean) {
+                    if (arg1) BuiltinMaybe.boxResult(thenFn.runTail()) else BuiltinMaybe.nullValue
+                } else {
+                    val elseFn = arg1 as CakeFunction
+                    tailFunc { cond -> if (cond == true) thenFn.runTail() else elseFn.runTail() }
                 }
             }
-
         })
+
+        fun Any.bool(): Boolean = when(this) {
+            is Boolean -> this
+            is CakeFunction -> this.run() as Boolean
+            else -> throw RuntimeException()
+        }
 
         define("is", func { arg0 ->
             func { arg1 ->
-                (arg1 as CakeType).coerce(arg0) != null
+                when (arg1) { // 数の型は、広げずに調べる（(1, Double) ~ is は false）
+                    is JavaSimpleType -> arg1.isInstance(arg0)
+                    is org.crpth.cake.type.WrapperTypeObject -> arg1.simpleType.isInstance(arg0)
+                    else -> (arg1 as CakeType).coerce(arg0) != null
+                }
             }
         })
 
-        fun Any.asIterator() = when(this) {
+        define("typeOf", func { arg0 ->
+            typeOf(arg0)
+        })
 
-            is Sequence<*> -> iterator()
+        define("and", func { a ->
+            func { b ->
+                a.bool() && b.bool()
+            }
+        })
 
-            is Iterable<*> -> iterator()
+        define("or", func { a ->
+            func { b ->
+                a.bool() || b.bool()
+            }
+        })
 
-            is Iterator<*> -> this
-
-            is BaseStream<*, *> -> iterator()
-
-            else -> null
-
-        }
-
-        fun Any._asSequence() = when(this) {
-
-            is Sequence<*> -> this
-
-            is Iterable<*> -> Sequence { this.iterator() }
-
-            is Iterator<*> -> Sequence { this }
-
-            is BaseStream<*, *> -> Sequence { this.iterator() }
-
-            else -> null
-
-        }
+        fun Any._asSequence() = elementsOf(this)
 
         define("for", func { f ->
 
             func { itr ->
 
-                (itr.asIterator())?.forEach { i ->
+                (itr._asSequence())?.forEach { i ->
 
                     (f as CakeFunction).run(i)
 
@@ -219,38 +198,56 @@ class CakeRuntime(
             }
         })
 
+        // n ~ repeat { i | … }: i を 0 から n - 1 まで変えて n 回くり返す
+        define("repeat", func { f ->
+            func { n ->
+                val times = n as? Int ?: throw RuntimeException("repeat の回数は Int である必要があります: $n")
+                for (i in 0 until times) (f as CakeFunction).run(i)
+            }
+        })
+
         define("loop", func { f ->
 
-            while((f as CakeFunction).run(null) == true);
+            while(BuiltinMaybe.unwrap((f as CakeFunction).run(null)) == true);
 
         })
 
         define("in", func { readln() })
 
+        // 数として読めれば Maybe.Value、読めなければ Maybe.Null
         define("tryInt", func {
-            if(it is Number) it.toInt() else if(it is String) it.toIntOrNull() ?: Fail else Fail
+            BuiltinMaybe.of(if(it is Number) it.toInt() else if(it is String) it.toIntOrNull() else null)
         })
 
         define("tryDouble", func {
-            if(it is Number) it.toDouble() else if(it is String) it.toDoubleOrNull() ?: Fail else Fail
+            BuiltinMaybe.of(if(it is Number) it.toDouble() else if(it is String) it.toDoubleOrNull() else null)
         })
+
+        // 数と Char の変換（小数は切り捨て）
+        for ((name, type) in listOf("toInt" to IntType, "toLong" to LongType, "toFloat" to FloatType,
+            "toDouble" to DoubleType, "toShort" to ShortType, "toByte" to ByteType, "toChar" to CharType)) {
+            val c = type.clazz.boxed()
+            define(name, func { org.crpth.cake.node.convertNumber(it, c, name) })
+        }
+        define("round", func { org.crpth.cake.node.roundToInt(it) }) // 四捨五入して Int に
+
+        define("Builder", org.crpth.cake.type.WrapperTypeObject(CakeBuilder::class.java, listOf(AnyType)))
 
         define("str", func {
             it.toString()
         })
 
-        define("list", CakeList(emptyList()))
+        define("seq", EMPTY)
 
-        define("dict", func { arg0 ->
-            when (arg0) {
-                Unit -> emptyMap<Any, Any>()
-                is Map<*, *> -> func { arg1 ->
-                    arg0 + arg1 as Map<*, *>
-                }
-                else -> func { arg1 ->
-                    mapOf(arg0 to arg1)
-                }
+        define("dict", func { seq ->
+            when(seq) {
+                is Sequence<*> -> CakeDictionary(seq)
+                else -> throw RuntimeException("seq type ${seq.javaClass} not supported")
             }
+        })
+
+        define("cache", func { f ->
+            CachedFunction(f as CakeFunction)
         })
 
         define("irange", func { from ->
@@ -259,10 +256,12 @@ class CakeRuntime(
             }
         })
 
-        define("get", func { list ->
-            func { index -> when(list) {
-                is CakeList -> list.get(index as Int)
-                is Map<*, *> -> list[index]
+        define("get", func { index ->
+            func { list -> when(list) {
+                is ISeq -> list.at(index as Int)
+                is Map<*, *> -> list[index]!!
+                is List<*> -> list[index as Int] ?: Unit
+                else -> if (list.javaClass.isArray) java.lang.reflect.Array.get(list, index as Int) ?: Unit else BuiltinMaybe.nullValue
             }
         }})
 
@@ -279,69 +278,22 @@ class CakeRuntime(
 
         }
 
-        define("merge", func { list -> when(list) {
+        define("merge", func { list -> merge((elementsOf(list) ?: throw RuntimeException("${typeOf(list)}はmergeできません")).iterator()) })
 
-            is Iterable<*> -> merge(list.iterator())
+        // xs ~ map { … } など: 繰り返せるものなら何でも受け取り、遅延した Seq を返す
+        fun iter(v: Any, what: String): ISeq = seqOf(v) ?: elementsOf(v)?.let { SourceSeq(it) } ?: throw RuntimeException("${typeOf(v)}は${what}できません")
 
-            is Sequence<*> -> merge(list.iterator())
+        define("map", func { mapper -> func { list -> MapSeq(iter(list, "map"), mapper as CakeFunction) } })
 
-            else -> throw RuntimeException()
+        define("mapIndexed", func { mapper -> func { list -> MapIndexedSeq(iter(list, "mapIndexed"), mapper as CakeFunction) } })
 
-        } })
+        define("filter", func { fil -> func { list -> FilterSeq(iter(list, "filter"), fil as CakeFunction) } })
 
-        define("seq", func { list ->
-            (list as CakeList).list.asSequence()
-        })
-
-        define("map", func { mapper ->
-            func { list ->
-
-                when(list) {
-                    is CakeList -> CakeList((list).list.asSequence().map { (mapper as CakeFunction).run(it) }.toList())
-                    else -> list._asSequence()?.map { (mapper as CakeFunction).run(it) } ?: throw RuntimeException()
-                }
-
-            }
-        })
-
-        define("mapIndexed", func { mapper ->
-            func { list ->
-
-                when(list) {
-                    is CakeList -> CakeList((list).list.asSequence().mapIndexed { i, v -> mapper.runF(i).runF(v) }.toList())
-                    else -> list._asSequence()?.map { (mapper as CakeFunction).run(it) } ?: throw RuntimeException()
-                }
-
-            }
-        })
-
-        define("filter", func { fil ->
-            func { list ->
-
-                when(list) {
-                    is CakeList -> CakeList((list).list.asSequence().filter { (fil as CakeFunction).run(it) as Boolean }.toList())
-                    else -> list._asSequence()?.filter { (fil as CakeFunction).run(it) as Boolean } ?: throw RuntimeException()
-                }
-
-            }
-        })
-
-        define("indexOf", func { list ->
-            func { element ->
-                (list as CakeList).list.indexOf(element)
-            }
-        })
+        define("indexOf", func { element -> func { list -> iter(list, "indexOf").indexOfFirst { org.crpth.cake.node.cakeEquals(it, element) } } })
 
         define("collect", func { list ->
-
-            @Suppress("UNCHECKED_CAST")
-            when(list) {
-                is Sequence<*> -> CakeList(list.toList() as List<Any>)
-                is Iterable<*> -> CakeList(list.toList() as List<Any>)
-                is Stream<*> -> CakeList(list.toList())
-                else -> list._asSequence()?.toList() ?: throw RuntimeException()
-            }
-
+            if (list is CakeSeq) list
+            else CakeSeq((list as? ISeq)?.items() ?: elementList(list) ?: throw RuntimeException("${typeOf(list)}はcollectできません"))
         })
 
         define("produce", func { block ->
@@ -351,16 +303,17 @@ class CakeRuntime(
 
             while (true) {
 
+                // unit か Maybe.Null で終わり。Maybe.Value なら中身を並べる
                 val r = block.run(l.size)
 
-                if(r === Unit)
+                if(r === Unit || r === BuiltinMaybe.nullValue)
                     break
 
-                l += r
+                l += BuiltinMaybe.unwrap(r)
 
             }
 
-            return@func CakeList(l)
+            return@func CakeSeq(l)
 
         })
 
@@ -372,16 +325,16 @@ class CakeRuntime(
 
                 val size = size as? Int ?: throw IllegalArgumentException("The argument must be Int")
 
-                CakeList(List(size) { block.run(it) })
+                CakeSeq(List(size) { block.run(it) })
 
             }
         })
 
-        define("mean", func { list -> when(list) {
-            is Iterable<*> -> list.map { (it as Number).toDouble() }.average()
-            is Sequence<*> -> list.map { (it as Number).toDouble() }.average()
-            else -> throw RuntimeException()
-        }})
+        Runtime.getRuntime().gc()
+
+        define("mean", func { list ->
+            (elementsOf(list) ?: throw RuntimeException("${typeOf(list)}のmeanは計算できません")).map { (it as Number).toDouble() }.average()
+        })
 
         define("panic", func { msg ->
             throw RuntimeException("CAKE RUNTIME PANIC! msg: ${(msg as? CakeFunction)?.run(null)}")
@@ -407,53 +360,65 @@ class CakeRuntime(
         //String
 
         define("split", func { arg0 ->
-            val delimiter = arg0 as String
-            func { arg1 ->
-                CakeList((arg1 as CharSequence).split(delimiter))
+            func f1@{ arg1 ->
+
+                return@f1 CakeSeq((arg1 as CharSequence).split(arg0 as String))
+
             }
         })
 
-        //List
+        //list
 
-        CakeList.Type.namespace(this).scope.run {
+        define("iterator", func { block ->
+            object : Iterator<Any> {
 
-            define("size", func { self ->
-                (self as CakeList).size()
-            })
+                private var last: Any? = null
 
-            define("take", func { self ->
-                func { n ->
-                    (self as CakeList).take(n as Int)
+                override fun next(): Any {
+                    val n = (block as CakeFunction).run(last ?: Unit)
+                    last = n
+                    return n
                 }
-            })
 
-            define("drop", func { self ->
-                func { n ->
-                    (self as CakeList).drop(n as Int)
+                override fun hasNext() = last != Unit
+
+            }
+        })
+
+        define("size", func { self ->
+            (self as? ISeq)?.length() ?: elementsOf(self)?.count() ?: throw RuntimeException("${typeOf(self)}の大きさは分かりません")
+        })
+
+        define("take", func { x -> func { self -> SeqOps.take(x, self) } })
+
+        define("takeLast", func { x -> func { self -> SeqOps.takeLast(x, self) } })
+
+        define("drop", func { x -> func { self -> SeqOps.drop(x, self) } })
+
+        define("dropLast", func { x -> func { self -> SeqOps.dropLast(x, self) } })
+
+        define("append", func { x -> func { self -> SeqOps.append(x, self) } })
+
+        define("concat", func { other ->
+            func { self ->
+
+                when(self) {
+                    is ISeq -> SeqOps.concat(other, self)
+                    is String -> self.plus(other)
+                    else -> throw NotImplementedError("")
                 }
-            })
 
-            define("append", func { self ->
-                func { x ->
-                    (self as CakeList).append(x)
-                }
-            })
+            }
+        })
 
-            define("concat", func { self ->
-                func { other ->
-                    (self as CakeList).concat(other as CakeList)
-                }
-            })
-
-        }
+        NativeLibrary.install(this) // Seq / String の namespace の、Kotlin で書いたメンバー
+        org.crpth.cake.type.BuiltinMaybe.install(this) // 組み込みの enum Maybe
 
         if (withPrelude) loadPrelude()
 
     }
 
-    fun execBytecode(bytes: ByteArray): Any = CakeBytecode.decode(bytes).evalAt(this)
-
-    fun exec(input: InputStream, name: String): Any = CakeParser(input, name).parse().evalAt(this)
+    fun exec(input: InputStream, name: String): Any = CakeParser(input, name, UseReader.files(if (isLoadingPrelude) null else baseDir)).parse().evalAt(this)
 
     fun runFile(file: File): Any {
         val key = file.canonicalPath
@@ -464,7 +429,6 @@ class CakeRuntime(
 
             return when(file.extension) {
                 "cake" -> file.inputStream().use { exec(it, file.path) }
-                "ckb" -> execBytecode(file.readBytes())
                 else -> throw RuntimeException()
             }
 
@@ -478,28 +442,39 @@ class CakeRuntime(
 
     private fun nativeCakeFilePathName(path: String) = "<PRELUDE $path>"
 
+    /**
+     * use path
+     *   prelude の読み込み中 … 同梱のライブラリ（クラスパスの /path.cake）
+     *   それ以外 … ファイル。なければ同梱のライブラリ（use `dataframe` など。namespace の遅延初期化の中からも使える）
+     */
     fun useFile(path: String) {
-
-        if(isLoadingPrelude) {
-
-            val path = if (path.endsWith(".cake")) path else "$path.cake"
-
-            val name = nativeCakeFilePathName(path)
-
-            if(name in path)
+        val file = if (isLoadingPrelude) null else resolveOrNull(path)
+        if (file == null) {
+            val name = if (path.endsWith(".cake")) path else "$path.cake"
+            val key = nativeCakeFilePathName(name)
+            val stream = CakeRuntime::class.java.getResourceAsStream("/$name")
+            if (stream == null) {
+                if (isLoadingPrelude) throw RuntimeException("$name がクラスパスに見つかりません")
+                resolve(path) // ファイルが見つからないエラーにする
                 return
-
-            loaded.add(nativeCakeFilePathName(path))
-            (CakeRuntime::class.java.getResourceAsStream("/$path") ?: throw RuntimeException("$path.cake がクラスパスに見つかりません）")).use { exec(it, path) }
+            }
+            if (!markLibraryLoaded(key)) { stream.close(); return } // 読み込み済み
+            try {
+                stream.use { exec(it, name) }
+            } catch (e: Throwable) {
+                loaded.remove(key)
+                throw e
+            }
             return
-
         }
-
-        val file = resolve(path)
         if (file.canonicalPath in loaded) return // 読み込み済み（循環 use もここで止まる）
         runFile(file)
-
     }
+
+    /** 同梱のライブラリ（key は "<PRELUDE name.cake>"）を読み込み済みにする。すでにそうなら false */
+    fun markLibraryLoaded(key: String): Boolean = loaded.add(key)
+
+    private fun resolveOrNull(path: String): File? = try { resolve(path) } catch (_: RuntimeException) { null }
 
     /**
      * accept .cake or .ckb

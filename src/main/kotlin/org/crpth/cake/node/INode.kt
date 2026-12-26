@@ -2,16 +2,11 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeError
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
 import org.crpth.cake.SourcePos
 
 interface INode {
 
     fun eval(runtime: CakeRuntime): Any
-
-    fun getSymbol(): NodeSymbol
-
-    fun getSymbolByte(): Byte = getSymbol().byte
 
     var pos: SourcePos?
         get() = CakeRuntime.NodePositions[this]

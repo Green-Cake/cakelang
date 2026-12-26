@@ -1,7 +1,8 @@
 package org.crpth.cake
 
-import org.crpth.cake.node.NodeBlock
+import org.crpth.cake.node.INode
 import org.crpth.cake.node.evalAt
+import org.crpth.cake.type.CakeType
 
 class CakeNamespace(
     private val fullNameOf: () -> String,
@@ -11,23 +12,25 @@ class CakeNamespace(
     val fullName: String get() = fullNameOf()
     val scope = Scope(parent)
     var validate: ((Set<String>) -> Unit)? = null
-    private val pending = ArrayDeque<NodeBlock>()
+    private val pending = ArrayDeque<INode>()
     private var initializing = false
 
     init {
         if (self != null) scope.declare("Self", Variable(false, CakeRuntime.typeOf(self), self))
     }
 
-    fun add(body: NodeBlock) { pending.addLast(body) }
+    fun add(body: INode) { pending.addLast(body) }
 
     // なければ null
-    fun find(r: CakeRuntime, member: String): Any? {
+    fun find(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any? {
         initialize(r)
-        return scope.findLocal(member)?.value
+        return scope.findLocal(member)?.getValue(typeArgs)
     }
 
-    fun get(r: CakeRuntime, member: String): Any =
-        find(r, member) ?: throw RuntimeException("$fullName に '$member' はありません")
+    fun tryGet(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any? = find(r, member, typeArgs)
+
+    fun get(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any =
+        tryGet(r, member, typeArgs) ?: throw RuntimeException("$fullName に '$member' はありません")
 
     private fun initialize(r: CakeRuntime) {
         if (initializing || pending.isEmpty()) return // 初期化中の自己参照では再入しない

@@ -2,9 +2,6 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.type.CakeType
-import org.crpth.cake.type.JavaSimpleType
-import org.crpth.cake.type.WrapperTypeObject
-import org.crpth.cake.NodeSymbol
 
 class NodeClassRef(val className: String, val paramNodes: List<INode>?) : INode {
     @Suppress("UNCHECKED_CAST")
@@ -20,12 +17,10 @@ class NodeClassRef(val className: String, val paramNodes: List<INode>?) : INode 
         return CakeType.wrap(clazz, paramTypes)
     }
 
-    override fun getSymbol() = NodeSymbol.CLASS_REF
-
 }
 
 fun evalTypeArgs(nodes: List<INode>, r: CakeRuntime): List<CakeType> =
-    nodes.mapIndexed { i, node ->
+    nodes.map { node ->
         node.evalAt(r) as CakeType
     }
 

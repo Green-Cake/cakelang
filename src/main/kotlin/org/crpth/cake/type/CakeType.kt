@@ -1,7 +1,7 @@
 package org.crpth.cake.type
 
 import org.crpth.cake.CakeField
-import org.crpth.cake.CakeFunction
+import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.NamespaceOwner
 
 interface CakeType : NamespaceOwner {
@@ -20,6 +20,8 @@ interface CakeType : NamespaceOwner {
     val clazz: Class<*>
     val label: String          // エラーメッセージ用の表示名
     fun coerce(v: Any): Any?   // 受け入れるなら（必要なら変換して）値を返し、合わなければ null
+
+    fun assignableFrom(type: CakeType): Boolean
 
     val name: String?
     val fields: List<CakeField>

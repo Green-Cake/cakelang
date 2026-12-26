@@ -1,8 +1,7 @@
 package org.crpth.cake.node
 
-import org.crpth.cake.CakeFunction
+import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
 import org.crpth.cake.func
 
 class NodeCompose(val left: INode, val right: INode) : INode {
@@ -10,13 +9,12 @@ class NodeCompose(val left: INode, val right: INode) : INode {
     override fun eval(runtime: CakeRuntime): Any {
 
         when (val l = left.evalAt(runtime)) {
-            is CakeFunction -> {
+
+            is CakeFunction if l !is org.crpth.cake.type.JavaSimpleType -> {
 
                 val r = right.evalAt(runtime) as? CakeFunction ?: throw RuntimeException()
 
-                return func { arg ->
-                    r.run(l.run(arg))
-                }
+                return func { arg -> r.run(l.run(arg)) }
 
             }
             else -> {
@@ -29,7 +27,5 @@ class NodeCompose(val left: INode, val right: INode) : INode {
         }
 
     }
-
-    override fun getSymbol() = NodeSymbol.COMPOSE
 
 }

@@ -1,7 +1,6 @@
 package org.crpth.cake.node
 
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
 
 class NodeBlock(val children: List<INode>) : INode {
     override fun eval(runtime: CakeRuntime): Any {
@@ -16,5 +15,4 @@ class NodeBlock(val children: List<INode>) : INode {
 
     }
 
-    override fun getSymbol() = NodeSymbol.BLOCK
 }

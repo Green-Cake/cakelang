@@ -1,5 +1,167 @@
 package org.crpth.cake
 
+import org.crpth.cake.func.CakeFunction
+import org.crpth.cake.func.SelfChained
+import org.crpth.cake.func.selfChainLength
 import org.crpth.cake.type.CakeType
 
-class Variable(val mutable: Boolean, val type: CakeType, var value: Any)
+sealed interface IVariable {
+
+    val mutable: Boolean
+
+    fun getType(typeArgs: List<CakeType> = emptyList()): CakeType
+
+    fun getValue(typeArgs: List<CakeType> = emptyList()): Any
+
+}
+
+class Variable(override val mutable : Boolean, val type: CakeType, var value: Any) : IVariable {
+
+    override fun getType(typeArgs: List<CakeType>) = type
+
+    override fun getValue(typeArgs: List<CakeType>) = value
+
+}
+
+data class ValueTyped(val type: CakeType, val value: Any)
+
+class VariableOverloaded(val values: MutableMap<List<CakeType>, ValueTyped> = mutableMapOf()) : IVariable {
+
+    override val mutable : Boolean = false
+
+    fun getDefaultValue() = getValue(emptyList())
+
+    override fun getType(typeArgs: List<CakeType>) = values[typeArgs]?.type ?: throw RuntimeException("No overloaded variable matched with the specified type arguments: $typeArgs")
+
+    /**
+     * typeArgs に合う候補の値。
+     *   typeArgs が空（f を値として使う）、または途中までの型で候補が1つに決まらない
+     *   … 引数を受け取りながら候補を選ぶ関数（OverloadDispatcher）を返す
+     */
+    override fun getValue(typeArgs: List<CakeType>): Any {
+        if (typeArgs.isEmpty()) return OverloadDispatcher(this)
+        return when (val r = select(typeArgs)) {
+            is OverloadChoice.Chosen -> candidate(r.index)
+            OverloadChoice.Ambiguous -> OverloadDispatcher(this)
+            else -> throw RuntimeException("型引数に合う候補がありません: ${typeArgs.joinToString { it.label }}。候補：${candidatesText()}")
+        }
+    }
+
+    fun select(typeArgs: List<CakeType>): OverloadChoice {
+        val nothing = CakeRuntime.NothingType // 部分適用の _ の位置（何でもよい）
+        return selectOverload(
+            values.keys.toList(), typeArgs,
+            eq = { k, a -> k == a },
+            assign = { k, a -> a == nothing || k.assignableFrom(a) },
+            keyAssign = { k, other -> k.assignableFrom(other) },
+        )
+    }
+
+    fun candidate(index: Int): Any = values.values.elementAt(index).value
+
+    /** すべての候補で同じなら、その self の位置（obj$m 用）*/
+    val selfChain: Int get() = values.values.map { selfChainLength(it.value) }.distinct().singleOrNull() ?: 0
+
+    fun candidatesText() = values.keys.joinToString { k -> k.joinToString(", ", "<", ">") { it.label } }
+
+
+
+}
+
+// ============================================================
+// オーバーロードの選び方（インタプリタと型検査器で共通）
+// ============================================================
+
+sealed interface OverloadChoice {
+    data class Chosen(val index: Int) : OverloadChoice
+    data object None : OverloadChoice
+    data object Ambiguous : OverloadChoice
+    /** 静的には決められない（実行時に選ぶ）*/
+    data object Unknown : OverloadChoice
+}
+
+/**
+ * 実際の型の並び actual に合う候補（keys の番号）を選ぶ。keys は宣言した順。
+ *   1. 型引数がすべて等しい候補
+ *   2. 数が同じで、各位置に代入できる候補のうち、最も具体的なもの（他のどの候補にも代入できる）。
+ *      なければ宣言した順で最初のもの
+ *   3. actual の方が短いとき（途中までの適用）: 先頭がすべて代入できる候補がちょうど1つならそれ
+ * assign が null を返したら「静的には分からない」として Unknown を返す。
+ */
+fun <K, A> selectOverload(
+    keys: List<List<K>>,
+    actual: List<A>,
+    eq: (K, A) -> Boolean,
+    assign: (K, A) -> Boolean?,
+    keyAssign: (K, K) -> Boolean,
+): OverloadChoice {
+    val n = actual.size
+    keys.indexOfFirst { k -> k.size == n && k.indices.all { eq(k[it], actual[it]) } }
+        .takeIf { it >= 0 }?.let { return OverloadChoice.Chosen(it) }
+
+    fun fits(k: List<K>, m: Int): Boolean? {
+        for (j in 0 until m) when (assign(k[j], actual[j])) {
+            false -> return false
+            null -> return null
+            true -> {}
+        }
+        return true
+    }
+
+    val applicable = ArrayList<Int>()
+    for ((i, k) in keys.withIndex()) {
+        if (k.size != n) continue
+        when (fits(k, n)) {
+            true -> applicable += i
+            null -> return OverloadChoice.Unknown
+            false -> {}
+        }
+    }
+    if (applicable.isNotEmpty()) {
+        fun moreSpecific(x: List<K>, y: List<K>) = x.indices.all { keyAssign(y[it], x[it]) }
+        val best = applicable.firstOrNull { i -> applicable.all { j -> i == j || moreSpecific(keys[i], keys[j]) } }
+        return OverloadChoice.Chosen(best ?: applicable.first())
+    }
+
+    val prefix = ArrayList<Int>()
+    for ((i, k) in keys.withIndex()) {
+        if (k.size <= n) continue
+        when (fits(k, n)) {
+            true -> prefix += i
+            null -> return OverloadChoice.Unknown
+            false -> {}
+        }
+    }
+    return when (prefix.size) {
+        0 -> OverloadChoice.None
+        1 -> OverloadChoice.Chosen(prefix[0])
+        else -> OverloadChoice.Ambiguous
+    }
+}
+
+/**
+ * オーバーロードした名前を値として使ったときの関数。
+ * 引数を1つずつ受け取り、その実行時の型で候補が決まったら、受け取った引数を候補に渡す。
+ */
+class OverloadDispatcher(
+    private val v: VariableOverloaded,
+    private val got: List<Any> = emptyList(),
+) : CakeFunction, SelfChained {
+
+    override val selfChain: Int get() = if (got.isEmpty()) v.selfChain else 0
+
+    override fun run(arg: Any): Any {
+        val all = got + arg
+        return when (val r = v.select(all.map { CakeRuntime.typeOf(it) })) {
+            is OverloadChoice.Chosen -> {
+                var cur: Any = v.candidate(r.index)
+                for (a in all) cur = (cur as? CakeFunction ?: throw RuntimeException("関数ではありません: $cur")).run(a)
+                cur
+            }
+            OverloadChoice.Ambiguous -> OverloadDispatcher(v, all) // まだ決まらない: 次の引数を待つ
+            else -> throw RuntimeException(
+                "引数の型（${all.joinToString { CakeRuntime.typeOf(it).label }}）に合う候補がありません。候補：${v.candidatesText()}"
+            )
+        }
+    }
+}

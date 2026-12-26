@@ -1,17 +1,18 @@
 package org.crpth.cake.node
 
-import org.crpth.cake.CakeList
+import org.crpth.cake.ISeq
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
 
 class NodeGetter(left: INode, right: INode): AbsNodeBinaryOp(left, right) {
 
-    override fun getSymbol() = NodeSymbol.GETTER
-
     override fun eval(runtime: CakeRuntime, l: Any, r: Any): Any = when (l) {
-        is CakeList -> l.get(r as Int)
+        is ISeq -> l.at(r as Int)
         is Map<*, *> -> l[r]!!
-        else -> throw RuntimeException()
+        is org.crpth.cake.CakeBuilder -> l.get(r as Int)
+        is List<*> -> l[r as Int] ?: Unit
+        else -> if (l.javaClass.isArray) java.lang.reflect.Array.get(l, r as Int) ?: Unit
+        else if (org.crpth.cake.isSeqLike(l.javaClass)) org.crpth.cake.elementsOf(l)!!.elementAt(r as Int) ?: Unit
+        else throw RuntimeException("# を使えない値です: ${CakeRuntime.typeOf(l).label}")
     }
 
-}
+}

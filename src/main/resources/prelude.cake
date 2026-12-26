@@ -1,11 +1,12 @@
-use `dataframe`
+use `list`
 
-let do: { block |
-    (block, List) ~ is ~ if {
-        (unit ~ block) ~ do
-    } ? (block, Function) ~ is ~ if {
-        (unit ~ block) ~ do
-    } ? block
+// 関数（や Seq）なら呼び出して、その結果をまた do する。それ以外の値はそのまま
+let do<Seq>: { block | (unit ~ block) ~ do }
+let do<Function>: { block | (unit ~ block) ~ do }
+let do<_>: { v | v }
+
+let run: { block |
+    unit ~ block
 }
 
 let pass: { unit }
@@ -14,41 +15,52 @@ let not: { cond |
     cond ~ if { false } ? true
 }
 
+// maybeUnit が unit なら block の値、それ以外ならその値: x ~ ifUnit { 代わりの値 }
+let ifUnit<Function, Unit>: { block, u | unit ~ block }
+let ifUnit<Function, _>: { block, v | v }
+
+let WithIndex: [i@Int, v@_]
+
+let withIndex: { l |
+    l ~ mapIndexed! { i, v | (i, v) ~ WithIndex }
+}
+
+let forIndexed: { block |
+    withIndex & (block ~ for)
+}
+
 namespace String {
     let splitByComma: "," ~ split
 }
 
 namespace IO {
 
-    let File: `java.io.File`<String>
-    let FileReader: `java.io.FileReader`<File>
-    let BufferedReader: `java.io.BufferedReader`<`java.io.Reader`>
+    use `dataframe`
 
+    let File: java.io.File<String>
+    let FileReader: java.io.FileReader<File>
+    let BufferedReader: java.io.BufferedReader<java.io.Reader>
+
+    // path: absolute or relative path of the target file.
     let streamLines: { path |
-        let file: path ~ File
-        let reader: file ~ FileReader ~ BufferedReader
+        let reader: path ~ File ~ FileReader ~ BufferedReader
         reader$lines
     }
 
-    let readCsv: { pathOrLines |
+    let readLines: { path | path ~ streamLines ~ collect }
 
-        let lines:
-            (pathOrLines, String) ~ is ~ if { pathOrLines ~ streamLines ~ collect } ?
-            (pathOrLines, `java.util.stream.Stream`) ~ is ~ if { pathOrLines } ?
-            panic { "function readCsv requests a argument as String or Stream!" }
-
-        let (firstLine, _rest): lines
-
-        (firstLine ~ String.splitByComma, rest ~ readCsvWithoutHeaders) ~ DataFrame.of
-
+    // lines の各要素を 1 行ずつ書く（上書き）
+    let PrintWriter: java.io.PrintWriter<String>
+    let writeLines: { path, lines |
+        let w: path ~ PrintWriter
+        lines ~ for { l | (l ~ str) ~ w$println<String> }
+        w$close
+        unit
     }
 
-    let readCsvWithoutHeaders: { lines |
-        lines$map { line |
-            (line ~ String.splitByComma)$map { e |
-                e ~ tryInt ? e ~ tryDouble ? e
-            }
-        }
-    }
+    // CSV を読む: ファイルのパス、行の Stream、行の Seq のどれか
+    let readCsv<String>: { path | path ~ readLines ~ DataFrame.of }
+    let readCsv<java.util.stream.Stream>: { lines | lines ~ collect ~ DataFrame.of }
+    let readCsv<Seq>: { lines | lines ~ DataFrame.of }
 
 }

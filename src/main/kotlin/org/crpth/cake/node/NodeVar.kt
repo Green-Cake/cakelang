@@ -1,19 +1,22 @@
 package org.crpth.cake.node
 
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
+import org.crpth.cake.type.CakeType
 
-class NodeVar(val name: String, val findRoot: Boolean) : INode {
+class NodeVar private constructor(val name: String, val typeArgs: List<INode>?, val findRoot: Boolean) : INode {
 
     companion object {
 
-        fun of(name: String) = NodeVar(name.removeSuffix("!"), name.endsWith('!'))
+        fun of(name: String, typeArgs: List<INode>?) = NodeVar(name.removeSuffix("!"), typeArgs, name.endsWith('!'))
 
     }
 
-    override fun getSymbol() = NodeSymbol.VAR
+    override fun eval(runtime: CakeRuntime) = eval(runtime, typeArgs?.let { evalTypeArgs(typeArgs, runtime) } ?: emptyList())
 
-    override fun eval(runtime: CakeRuntime) = (if(findRoot) runtime.rootScope else runtime.scope).find(name)?.value ?: throw RuntimeException(
-        if (name == "Self") "Self は型の namespace の中でのみ使えます" else "未定義の変数: $name"
-    )
+    fun eval(runtime: CakeRuntime, typeArgs: List<CakeType>): Any {
+        return (if(findRoot) runtime.rootScope else runtime.scope).find(name)?.getValue(typeArgs) ?: throw RuntimeException(if (name == "Self") "Self は型の namespace の中でのみ使えます" else "未定義の変数: $name")
+    }
+
+    fun isUnderscore() = name == "_"
+
 }

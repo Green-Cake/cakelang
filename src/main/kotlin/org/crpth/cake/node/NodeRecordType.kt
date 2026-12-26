@@ -4,19 +4,26 @@ import org.crpth.cake.CakeField
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeTypeObject
-import org.crpth.cake.NodeSymbol
 
-class NodeRecordType(val fields: List<Pair<String, INode>>, val body: NodeBlock? = null) : INode {
-
-    override fun getSymbol() = NodeSymbol.RECORD_TYPE
+/**
+ * [name@型, impl<Trait> name@型] { 本体 }
+ *   impls … trait のメンバーを実装するフィールド: (trait を指す式, フィールド名)
+ */
+class NodeRecordType(
+    val fields: List<Pair<String, INode>>,
+    val body: INode? = null,
+    val impls: List<Pair<INode, String>> = emptyList(),
+) : INode {
 
     override fun eval(runtime: CakeRuntime): Any {
         val type = CakeTypeObject(fields.map { (name, typeNode) ->
             val t = typeNode.evalAt(runtime)
             CakeField(name, t as? CakeType
                 ?: throw RuntimeException("フィールド '$name' の型指定が型ではありません: $t"))
-        }, runtime.scope)
+        }, runtime.scope, this)
+        type.runtime = runtime
         if (body != null) type.namespace(runtime).add(body)
+        if (impls.isNotEmpty()) type.namespace(runtime).add(NodeFieldImpls(impls).also { it.pos = pos }) // 本体のあとに
         return type
     }
 

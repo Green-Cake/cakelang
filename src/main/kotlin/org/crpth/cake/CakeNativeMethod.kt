@@ -1,21 +1,104 @@
 package org.crpth.cake
 
+import org.crpth.cake.func.CakeFunction
+import org.crpth.cake.node.ReturnSignal
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.boxed
+import org.crpth.cake.type.canWiden
+import org.crpth.cake.type.toJavaArg
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
+// ============================================================
+// CakeNativeMethod — Java / Kotlin のメソッドを CakeFunction として呼ぶ
+//
+//   (args..., receiver) ~ T.method    … レシーバは最後（self を最後に取る関数と同じ向き）
+//   (args...) ~ T.staticMethod        … static メソッドはレシーバなし
+//   receiver$method                   … レシーバを先に決めて、引数を後から渡す（bind）
+//
+// (a, b) ~ T.m や (a, b) ~ obj$m のように引数をまとめて渡したときは、引数の数がその数のメソッドを選ぶ（applyAll）。
+//   ("ff", 16) ~ Integer.parseInt は parseInt(String, int)。parseInt(String) があっても先に呼ばない
+// その数のメソッドがないときと、引数を1つずつ渡したときは、届くたびに次の順で決める。最短で呼べるものを優先する。
+//   1. static で、引数の数と型が合うメソッドがあれば、呼ぶ
+//   2. 届いた値がレシーバ（owner のインスタンス）で、それまでの引数に合う
+//      インスタンスメソッドがあれば、その値をレシーバにして呼ぶ
+//   3. まだ続きがありうるなら、続きを待つ関数を返す
+//   引数なしの static は、unit を1つ渡して呼ぶ（unit ~ Math.random）
+// 型を指定する（T.method<型, ...>）ときは、引数の数が決まるので、曖昧さはない。
+//
+// 引数の型の合わせ方は、次の順に試す（JavaArgs）。
+//   1. そのまま渡せる  2. 数を広げる（Int → long / double など）  3. Double を float にする
+// ============================================================
+
+/** 引数をまとめて受け取り、その数で呼ぶメソッドを決める関数 */
+interface MultiArg : CakeFunction {
+    fun applyAll(args: List<Any>): Any
+}
+
+/** 呼ぶ関数 f に引数を順に渡す。Java のメソッドには、まとめて渡す */
+fun applyAll(f: Any, args: List<Any>): Any {
+    if (f is MultiArg) return f.applyAll(args)
+    var cur = f
+    for ((i, a) in args.withIndex()) {
+        cur = (cur as? CakeFunction ?: throw RuntimeException("${i + 1}個目の引数の適用先が関数ではありません: $cur")).run(a)
+    }
+    return cur
+}
+
+/** Java のメソッドの引数の型の合わせ方（インタプリタと型検査器で共通）*/
+object JavaArgs {
+    /** 段階: 0 … そのまま渡せる、1 … 数を広げる、2 … Double を float にする */
+    val levels = 0..2
+
+    /** 型 from の値を、引数の型 to に、level までの変換で渡せるか */
+    fun accepts(to: Class<*>, from: Class<*>, level: Int): Boolean =
+        to.boxed().isAssignableFrom(from.boxed()) ||
+            (level >= 1 && canWiden(from, to)) ||
+            (level >= 2 && from.boxed() == Double::class.javaObjectType && to.boxed() == Float::class.javaObjectType)
+
+    private fun sub(a: Class<*>, b: Class<*>) = b.boxed().isAssignableFrom(a.boxed()) || canWiden(a, b)
+
+    /** a の引数の型が、どれも b の引数の型と同じか、より具体的か */
+    fun moreSpecific(a: Array<Class<*>>, b: Array<Class<*>>) = a.indices.all { sub(a[it], b[it]) }
+
+    /**
+     * 公開されていないクラス（や、モジュールが外に出していないパッケージのクラス）の public メソッドは直接呼べないので、
+     * 呼べる親クラス・インターフェースの、同じシグネチャのメソッドに置き換える（SunGraphics2D → Graphics2D など）。
+     */
+    fun accessible(m: Method, owner: Class<*>): Method {
+        if (open(m.declaringClass)) return m
+        val seen = HashSet<Class<*>>()
+        fun search(k: Class<*>?): Method? {
+            if (k == null || !seen.add(k)) return null
+            if (open(k)) try { return k.getMethod(m.name, *m.parameterTypes) } catch (_: NoSuchMethodException) {}
+            k.interfaces.forEach { i -> search(i)?.let { return it } }
+            return search(k.superclass)
+        }
+        return search(owner) ?: m
+    }
+
+    private fun open(c: Class<*>) = Modifier.isPublic(c.modifiers) && c.module.isExported(c.packageName)
+}
+
+/** obj$m（まだ引数を渡していないもの）。引数をまとめて渡せば、その数のメソッドを選ぶ */
+class BoundNative(private val method: CakeNativeMethod, private val receiver: Any) : MultiArg {
+    override fun applyAll(args: List<Any>): Any = method.applyBound(receiver, args)
+    override fun run(arg: Any): Any = applyAll(listOf(arg))
+}
+
 class CakeNativeMethod(
     private val owner: Class<*>,
     private val name: String,
-    private val paramTypes: List<CakeType>?   // null なら引数から推論
-) : CakeFunction {
+    private val paramTypes: List<CakeType>?   // <...> で型を指定したとき。null なら引数から推論
+) : MultiArg {
 
-    // 名前が一致する非 static メソッド（bridge は後ろに回す）
+    // 名前が一致する public メソッド（static も含む）。本物を先に、bridge を後ろに
     private val candidates: List<Method> = owner.methods
-        .filter { it.name == name && !Modifier.isStatic(it.modifiers) }
+        .filter { it.name == name }
         .sortedBy { it.isBridge }
+        .map { JavaArgs.accessible(it, owner) }
+        .distinctBy { Pair(isStatic(it), it.parameterTypes.toList()) }
 
     init {
         if (candidates.isEmpty())
@@ -33,68 +116,147 @@ class CakeNativeMethod(
         )
     }
 
-    // 最初の引数がレシーバ
-    override fun run(arg: Any): Any {
-        if (!owner.isInstance(arg)) throw RuntimeException(
-            "${owner.simpleName}.$name のレシーバは ${owner.simpleName} である必要があります" +
-                    "（渡された値: ${arg}）"
-        )
+    // ---------- 引数をまとめて渡す ----------
 
-        return try {
-            step(arg, emptyList())
-        } catch (e: Throwable) {
-            if(e is CakeError) throw e
-            else Fail
+    /** (args…) ~ T.m: static なら引数の数、インスタンスメソッドなら引数 + レシーバの数が合うものを選ぶ */
+    override fun applyAll(args: List<Any>): Any {
+        if (explicit == null && args.size > 1) {
+            pickStatic(args)?.let { return invoke(it, null, args) }
+            if (owner.isInstance(args.last())) {
+                pickInstance(args.dropLast(1))?.let { return invoke(it, args.last(), args.dropLast(1)) }
+            }
+        }
+        var cur: Any = this
+        for ((i, a) in args.withIndex()) {
+            cur = (cur as? CakeFunction ?: throw RuntimeException("${i + 1}個目の引数の適用先が関数ではありません: $cur")).run(a)
+        }
+        return cur
+    }
+
+    /** (args…) ~ obj$m: 引数の数が合うものを選ぶ。なければ、引数なしのメソッドの結果に渡すか、続きを待つ */
+    fun applyBound(receiver: Any, args: List<Any>): Any {
+        if (explicit == null) pickInstance(args)?.let { return invoke(it, receiver, args) }
+        return applyAll(bind(receiver), args)
+    }
+
+    // ---------- 引数を先に、レシーバを最後に ----------
+
+    override fun run(arg: Any): Any = advance(emptyList(), arg)
+
+    private fun advance(prev: List<Any>, a: Any): Any {
+        explicit?.let { return advanceExplicit(it, prev, a) }
+
+        val got = prev + a
+        pickStatic(got)?.let { return invoke(it, null, got.take(it.parameterCount)) }
+        if (owner.isInstance(a)) {
+            pickInstance(prev)?.let { return invoke(it, a, prev) }
+        }
+        if (!canContinue(got)) throw RuntimeException(
+            "${owner.simpleName}.$name に合うメソッドがありません（引数: ${got.joinToString(", ") { CakeRuntime.typeOf(it).label }}）"
+        )
+        return object : CakeFunction {
+            override fun run(arg: Any): Any = advance(got, arg)
         }
     }
 
-    // 呼べるなら呼ぶ。まだ引数が足りないなら続きを待つ関数を返す
-    private fun step(receiver: Any, got: List<Any>): Any {
-        pick(got)?.let { return invoke(it, receiver, got) }
-        if (!canContinue(got)) throw RuntimeException(
-            "${owner.simpleName}.$name に合うメソッドがありません（引数: ${got.joinToString(", ") { it.javaClass.simpleName }}）"
+    // 型を指定したメソッド。static は引数 n 個、インスタンスは引数 n 個 + レシーバ
+    private fun advanceExplicit(m: Method, prev: List<Any>, a: Any): Any {
+        val n = m.parameterCount
+        val static = isStatic(m)
+        val needed = if (static) maxOf(n, 1) else n + 1 // 引数なしの static は、何か1つ渡されたら呼ぶ
+        val v = if (prev.size < n) convert(prev.size, a) else a // 引数の位置なら、型に合わせて変換・検査
+        val got = prev + v
+        if (got.size < needed) return object : CakeFunction {
+            override fun run(arg: Any): Any = advanceExplicit(m, got, arg)
+        }
+        if (static) return invoke(m, null, got.take(n))
+        if (!owner.isInstance(v)) throw RuntimeException(
+            "${owner.simpleName}.$name のレシーバは ${owner.simpleName} である必要があります（渡された値: ${CakeRuntime.typeOf(v).label}）"
+        )
+        return invoke(m, v, got.take(n))
+    }
+
+    // static で、引数の数と型が合うもの（なければ null）
+    private fun pickStatic(got: List<Any>): Method? {
+        if (got.size == 1 && got[0] === Unit) {
+            candidates.firstOrNull { isStatic(it) && it.parameterCount == 0 }?.let { return it }
+        }
+        return pick(got) { isStatic(it) }
+    }
+
+    // インスタンスメソッドで、args を引数に取るもの（なければ null）
+    private fun pickInstance(args: List<Any>): Method? = pick(args) { !isStatic(it) }
+
+    /** 引数の数が合うもののうち、変換のいちばん少ない段階で当てはまるものから、最も具体的なもの */
+    private fun pick(args: List<Any>, which: (Method) -> Boolean): Method? {
+        val ms = candidates.filter { which(it) && it.parameterCount == args.size }
+        for (level in JavaArgs.levels) mostSpecific(ms.filter { fits(it, args, level) })?.let { return it }
+        return null
+    }
+
+    // 引数がまだ増えるか、レシーバだけが足りないか
+    private fun canContinue(got: List<Any>): Boolean = candidates.any { m ->
+        val n = m.parameterCount
+        (if (isStatic(m)) n > got.size else n >= got.size) && fits(m, got.take(n))
+    }
+
+    // ---------- レシーバを先に決めて、引数を後から（obj$name 用）----------
+
+    // 引数がなければ、呼んだ結果の値を返す。あれば、続きを待つ関数を返す
+    fun bind(receiver: Any): Any {
+        if (!owner.isInstance(receiver)) throw RuntimeException(
+            "${owner.simpleName}.$name のレシーバは ${owner.simpleName} である必要があります（渡された値: ${CakeRuntime.typeOf(receiver).label}）"
+        )
+        if (explicit != null && isStatic(explicit))
+            throw RuntimeException("$name は static メソッドなので、obj\$$name とは書けません")
+        return stepBound(receiver, emptyList())
+    }
+
+    private fun stepBound(receiver: Any, got: List<Any>): Any {
+        val m: Method? =
+            if (explicit != null) explicit.takeIf { it.parameterCount == got.size } else pickInstance(got)
+        if (m != null) return invoke(m, receiver, got)
+
+        val more = if (explicit != null) got.size < explicit.parameterCount
+        else candidates.any { !isStatic(it) && it.parameterCount > got.size && fits(it, got) }
+        if (!more) throw RuntimeException(
+            "${owner.simpleName}.$name に合うメソッドがありません（引数: ${got.joinToString(", ") { CakeRuntime.typeOf(it).label }}）"
         )
         return object : CakeFunction {
             override fun run(arg: Any): Any {
-                val a = arg
-                return step(receiver, got.plus(listOf(convert(got.size, a))))
+                return stepBound(receiver, got + (if (explicit != null) convert(got.size, arg) else arg))
             }
         }
     }
 
-    // <...> 指定時は型に合わせて変換・検査し、推論時はそのまま通す
+    // ---------- 共通 ----------
+
+    private fun isStatic(m: Method) = Modifier.isStatic(m.modifiers)
+
+    private fun fits(m: Method, args: List<Any>, level: Int = JavaArgs.levels.last) =
+        args.size <= m.parameterCount && args.indices.all { JavaArgs.accepts(m.parameterTypes[it], args[it].javaClass, level) }
+
+    private fun moreSpecific(a: Method, b: Method) = JavaArgs.moreSpecific(a.parameterTypes, b.parameterTypes)
+
+    // 当てはまるうち、最も具体的なもの
+    private fun mostSpecific(list: List<Method>): Method? =
+        list.reduceOrNull { a, b -> if (moreSpecific(b, a) && !moreSpecific(a, b)) b else a }
+
+    // <...> 指定時は、型に合わせて変換・検査する
     private fun convert(i: Int, a: Any): Any {
         val pts = paramTypes ?: return a
-        return pts[i].coerce(a) ?: throw RuntimeException(
-            "型が合いません: ${owner.simpleName}.$name の${i + 1}番目の引数は ${pts[i].label} ですが ${a.javaClass.simpleName} が渡されました"
+        return pts[i].coerce(a) ?: toJavaArg(a, pts[i].clazz) ?: throw RuntimeException(
+            "型が合いません: ${owner.simpleName}.$name の${i + 1}番目の引数は ${pts[i].label} ですが ${CakeRuntime.typeOf(a).label} が渡されました"
         )
     }
 
-    private fun accepts(p: Class<*>, a: Any) = p.boxed().isInstance(a)
-
-    private fun moreSpecific(a: Method, b: Method) =
-        a.parameterTypes.indices.all { b.parameterTypes[it].boxed().isAssignableFrom(a.parameterTypes[it].boxed()) }
-
-    // 引数がちょうど揃っていて、型が合うメソッド（複数なら最も具体的なもの）
-    private fun pick(got: List<Any>): Method? {
-        if (explicit != null) return if (got.size == explicit.parameterCount) explicit else null
-        return candidates
-            .filter { m -> m.parameterCount == got.size && got.indices.all { accepts(m.parameterTypes[it], got[it]) } }
-            .reduceOrNull { a, b -> if (moreSpecific(b, a) && !moreSpecific(a, b)) b else a }
-    }
-
-    // 引数がまだ足りないだけで、続きがありうるか
-    private fun canContinue(got: List<Any>): Boolean {
-        if (explicit != null) return got.size < explicit.parameterCount
-        return candidates.any { m ->
-            m.parameterCount > got.size && got.indices.all { accepts(m.parameterTypes[it], got[it]) }
-        }
-    }
-
-    private fun invoke(m: Method, receiver: Any, args: List<Any>): Any = try {
-        m.invoke(receiver, *args.toTypedArray()) ?: Unit
+    private fun invoke(m: Method, receiver: Any?, args: List<Any>): Any = try {
+        val ps = m.parameterTypes
+        m.invoke(receiver, *Array(args.size) { toJavaArg(args[it], ps[it]) }) ?: Unit
     } catch (e: InvocationTargetException) {
-        throw RuntimeException("${owner.simpleName}.$name が例外を投げました: ${e.targetException}", e.targetException)
+        val t = e.targetException
+        if (t is CakeError || t is ReturnSignal) throw t // Cake 側の例外と return は、そのまま通す
+        throw RuntimeException("${owner.simpleName}.$name が例外を投げました: $t", t)
     } catch (e: ReflectiveOperationException) {
         throw RuntimeException("${owner.simpleName}.$name を呼べません: $e")
     }

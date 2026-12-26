@@ -1,36 +1,34 @@
 package org.crpth.cake.node
 
-import org.crpth.cake.CakeFunction
+import org.crpth.cake.func.CakeClosure
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.NodeSymbol
-import org.crpth.cake.Scope
-import org.crpth.cake.Variable
+import org.crpth.cake.compile.TypeExpr
+import org.crpth.cake.func.CakeArgument
 
 // 関数本体は呼び出しごとに新しいスコープを作り、親は定義時のスコープにする
-class NodeFunction(val block: NodeBlock, val param: String? = null) : INode {
+class NodeFunction(
+    val block: NodeBlock,
+    val param: CakeArgument = CakeArgument.Void,
+    paramType: TypeExpr? = null,   // { x@Int | … } の型注釈
+) : INode {
 
-    override fun getSymbol() = NodeSymbol.FUNCTION
+    /** 引数の型注釈。書いていなくても、let や trait の型の Maybe が写される（passTypes）*/
+    var paramType: TypeExpr? = paramType
 
-    override fun eval(runtime: CakeRuntime): Any {
-        val captured = runtime.scope
-        return object : CakeFunction {
-            override fun run(arg: Any): Any {
-                val saved = runtime.scope
-                val frame = Scope(captured)
-                frame.returnable = param != null
-                frame.running = true
-                runtime.scope = frame
-                try {
-                    frame.declare(param ?: "it", Variable(false, CakeRuntime.typeOf(arg), arg))
-                    return block.evalAt(runtime)
-                } catch (e: ReturnSignal) {
-                    if (e.target === frame) return e.value
-                    throw e
-                } finally {
-                    frame.running = false
-                    runtime.scope = saved
-                }
-            }
-        }
-    }
+    /** 戻り値を Maybe に包む必要があるとき、その型（passTypes）*/
+    var resultType: TypeExpr? = null
+
+
+    /** 書いた引数の数（{ x, y | … } なら 2。{ x | { y | … } } は 1）*/
+    var arity = 1
+
+    init { (block.children.lastOrNull() as? NodeCall)?.tail = true }
+
+    /** 引数の名前。暗黙の it と分割代入の引数では null */
+    val paramName: String? get() = (param as? CakeArgument.Single)?.name
+
+    /** { (a, b) | … } のように、引数を分割代入する関数か */
+    val isDestructuring: Boolean get() = param is CakeArgument.Destructuring
+
+    override fun eval(runtime: CakeRuntime) = CakeClosure(this, runtime, runtime.scope)
 }

@@ -1,0 +1,34 @@
+// IntelliJ を使わずに、コマンドラインから Cake を動かすための補助スクリプト（build.gradle.kts は変えない）。
+//
+//   gradlew.bat -q -I docs/cake-dev.init.gradle.kts parity
+//   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run cake-tests/t01_basic.cake"
+//   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run t25_dataframe.cake" -Pcwd=cake-tests
+
+rootProject {
+    afterEvaluate {
+        val launcher = extensions.getByType<JavaToolchainService>()
+            .launcherFor(extensions.getByType<JavaPluginExtension>().toolchain) // jvmToolchain の JDK（書かないと Gradle を動かしている JDK になる）
+        val sets = extensions.getByType<SourceSetContainer>()
+
+        fun JavaExec.common() {
+            group = "cake"
+            javaLauncher.set(launcher)
+            jvmArgs("-Xss8m", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Djava.awt.headless=true")
+            workingDir = file(findProperty("cwd") ?: ".")
+        }
+
+        tasks.register<JavaExec>("cake") {
+            description = "Cake の入口（main.kt）を実行する。引数は --args=\"itr|check|run|jar ファイル\""
+            classpath = sets["main"].runtimeClasspath
+            mainClass.set("org.crpth.cake.MainKt")
+            common()
+        }
+
+        tasks.register<JavaExec>("parity") {
+            description = "cake-tests/ の全テストを、インタプリタとコンパイル版で比べる"
+            classpath = sets["test"].runtimeClasspath
+            mainClass.set("org.crpth.cake.ParityCheckKt")
+            common()
+        }
+    }
+}

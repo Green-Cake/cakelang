@@ -1,0 +1,2293 @@
+package org.crpth.cake.compile
+
+import org.crpth.cake.*
+import org.crpth.cake.node.*
+import org.crpth.cake.func.*
+import org.crpth.cake.type.*
+import org.crpth.cake.CakeRuntime.Companion.typeOf
+import org.crpth.cake.func.CakeArgument
+import org.crpth.cake.type.boxed
+import java.lang.reflect.Executable
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
+import java.util.IdentityHashMap
+
+// ============================================================
+// CakeTypeChecker — 実行前にプログラム全体の型を検査する
+//
+// 型
+//   Int Double String Bool Unit       基本の型
+//   Seq<T>  Map<K, V>                 組み込みのジェネリックな型
+//   A -> B                            関数（右結合。カリー化そのまま）
+//   レコード型（[x@Int] で作った型。[first@A!, second@B!] で型引数を持つ）、`java.クラス`、Dyn（検査しない）
+//
+// 規則
+//   ・let / var は、@型 があればその型、なければ初期値から決める。
+//   ・型の中に T! と書くと、T はその let の型引数になる（ジェネリックな定義）。
+//     let f@Seq<T!> -> U! -> U!: …   本体の中の注釈でも T! で参照する。
+//   ・関数の引数は、@型 があればその型、なければ「渡す先が期待する型」から決める。
+//     決まらなければエラー（{ … } の暗黙の it だけは、使わなければ Unit）。
+//   ・呼び出しでは、関数リテラル以外の引数を先に検査し、関数リテラルは最後に検査する。
+//     そのため xs ~ map { x | … } の x は、xs の要素の型になる。
+//   ・Int を Double の場所に置けるのは、宣言・代入・レコードのコンストラクタだけ
+//     （実行時に値を変換する場所だけ）。
+//   ・Dyn はどの型とも合う（検査は実行時にまかせる）。Java のメソッドは、
+//     <型> を明示しない限り Dyn になる。
+// ============================================================
+
+// ---------- 型の表現 ----------
+
+sealed class Ty {
+    override fun toString(): String = showTy(this)
+}
+
+class TCon(val name: String, val args: List<Ty> = emptyList()) : Ty()
+class TFun(val p: Ty, val r: Ty) : Ty()
+class TMeta(val id: Int) : Ty() { var ref: Ty? = null }
+class TParam(val name: String, val id: Int) : Ty()
+/** レコード型の定義（型引数を持てる）。fields の型は params を含む */
+class TRecordDef(val name: String) {
+    var node: NodeRecordType? = null   // 定義したノード（生成したレコードのクラスを引くのに使う）
+    val params = ArrayList<TParam>()
+    val fields = ArrayList<Pair<String, Ty>>()
+    val ns = NsInfo(name)
+    val traits = ArrayList<TTraitDef>() // @Trait { … } で実装した trait
+    val implDecls = HashMap<String, NodeVarDecl>() // impl let の宣言（trait のメンバー名 → 宣言）
+    var enumOf: TEnumDef? = null // enum のバリアントなら、その enum
+    var variantName: String? = null
+    /** impl<Trait> x@型 … trait のメンバーを実装するフィールド */
+    val fieldImpls = ArrayList<Pair<TTraitDef, String>>()
+    /** 本体の @Trait { … } で実装した trait */
+    val blockTraits = ArrayList<TTraitDef>()
+    /** 実装した trait の型引数（@Box<Int> の Int。省略すると Dyn）。params を含んでよい */
+    val traitArgs = HashMap<TTraitDef, List<Ty>>()
+    fun fieldsFor(t: TTraitDef): Set<String> = fieldImpls.filter { it.first === t }.map { it.second }.toSet()
+}
+/** enum の定義。バリアントはレコード型（型引数は enum と共有する）。ns にはバリアントが入る */
+class TEnumDef(val name: String) {
+    var node: NodeEnum? = null
+    val params = ArrayList<TParam>()
+    val variants = LinkedHashMap<String, TRecordDef>()
+    val ns = NsInfo(name)
+}
+/** enum を型として使ったもの（どのバリアントかは分からない）*/
+class TEnum(val def: TEnumDef, val args: List<Ty>) : Ty()
+/** trait の定義。abstracts は実装する型が書くメンバーの型（Self は TTrait）、ns は既定の実装も含む */
+class TTraitDef(val name: String) {
+    var node: NodeTrait? = null
+    val params = ArrayList<TParam>() // let Box<T!>: trait の T
+    val defaultDecls = HashMap<String, NodeVarDecl>() // 既定の実装の宣言
+    val abstracts = LinkedHashMap<String, Ty>()
+    val defaults = LinkedHashSet<String>()
+    val ns = NsInfo(name)
+}
+/** trait の型の値への x$m。selfChain は self までの引数の数 */
+class TraitCall(val def: TTraitDef, val name: String, val selfChain: Int)
+
+/** trait の、JVM の interface のメソッドにするメンバー（self を最後に受け取るもの）: (名前, self までの引数の数) */
+fun TTraitDef.dispatchMembers(): List<Pair<String, Int>> =
+    (abstracts.keys + defaults).distinct().mapNotNull { m ->
+        if (isProperty(m)) m to 1 // let x@Int: 引数のないメソッド
+        else ns.members[m]?.selfChain?.takeIf { it >= 1 }?.let { m to it }
+    }
+
+/** self を受け取らないメンバー（let x@Int）か。t$x は値そのもの */
+fun TTraitDef.isProperty(m: String): Boolean = m in abstracts && ns.members[m]?.selfChain == 0
+
+/** trait を型として使ったもの（その trait を実装した型の値）。isSelf は、trait の中に書いた Self */
+class TTrait(val def: TTraitDef, val args: List<Ty>, val isSelf: Boolean = false) : Ty()
+/** レコード型に型引数を与えたもの（Pair<Int, String> など）*/
+class TRec(val def: TRecordDef, val args: List<Ty>) : Ty()
+class TJava(val clazz: Class<*>) : Ty()
+class TTypeValue(val of: TypeEntity) : Ty()
+class TNs(val ns: NsInfo) : Ty()
+object TDyn : Ty()
+
+sealed class TypeEntity {
+    class Builtin(val name: String) : TypeEntity()
+    class Record(val def: TRecordDef) : TypeEntity()
+    class Java(val clazz: Class<*>, val ctorParams: List<Ty>?) : TypeEntity()
+    /** selfArgs は、trait の中の Self のときだけ（その trait 自身の型引数）*/
+    class Trait(val def: TTraitDef, val selfArgs: List<Ty>? = null) : TypeEntity()
+    class Enum(val def: TEnumDef) : TypeEntity()
+}
+
+class NsInfo(val name: String) {
+    val members: MutableMap<String, Binding> = LinkedHashMap()
+}
+
+class Scheme(val params: List<TParam>, val ty: Ty)
+class Binding(
+    val scheme: Scheme,
+    val mutable: Boolean,
+    val selfChain: Int = 0,
+    val decl: NodeVarDecl? = null,
+    val forward: Boolean = false,   // 型注釈のない let の先取り（宣言より前の参照は Dyn）
+    val overload: Boolean = false,  // let f<Int>: … のオーバーロード（値は Dyn）
+    val cands: MutableList<OverloadCand> = ArrayList(), // オーバーロードの候補（宣言した順）
+)
+
+/** オーバーロードの候補: 型引数（key）と、値の型（推論前は null） */
+class OverloadCand(val decl: NodeVarDecl, val key: List<Ty>, var scheme: Scheme?)
+class FnCtx(val ret: Ty)
+
+/**
+ * 静的に決まった Java の呼び出し。
+ *   exec     … Method か Constructor
+ *   receiver … インスタンスメソッドのレシーバ（static とコンストラクタは null）
+ *   args     … 引数（引数なしの static / コンストラクタでは、渡されるダミーの値1つ）
+ */
+class JavaCall(val exec: Executable, val receiver: INode?, val args: List<INode>, val resultType: Ty)
+
+/**
+ * 値として取り出した Java のメソッド（メソッド参照）。Cake の引数は1つずつ渡す（カリー化）。
+ *   STATIC        … T.m（static）。引数のないメソッドは、ダミーの値を1つ受け取る
+ *   RECEIVER_LAST … T.m（インスタンス）。引数のあと、最後にレシーバを受け取る
+ *   BOUND         … obj$m。レシーバは作るときに決まり、引数を受け取る
+ */
+enum class RefForm { STATIC, RECEIVER_LAST, BOUND }
+
+class JavaRef(val method: Method, val owner: Class<*>, val form: RefForm, val receiver: INode?) {
+    /** Cake の引数の数（BOUND はレシーバも1つに数える） */
+    val arity: Int
+        get() = when (form) {
+            RefForm.STATIC -> maxOf(1, method.parameterCount)
+            RefForm.RECEIVER_LAST, RefForm.BOUND -> method.parameterCount + 1
+        }
+}
+
+/** static フィールド（enum の定数を含む）の参照。owner は参照に使ったクラス */
+class JavaField(val field: java.lang.reflect.Field, val owner: Class<*>)
+
+/** obj$field: レコード型の i 番目のフィールド */
+class RecordField(val record: NodeRecordType, val index: Int)
+
+/** obj$m: その型の namespace のメンバー（let の宣言）と、self で終わるカリー化の長さ */
+class DollarMember(val decl: NodeVarDecl, val selfChain: Int)
+
+/** 静的に決まったメソッド参照への部分適用 */
+class JavaPartial(val ref: JavaRef, val args: List<INode>)
+
+class TEnv(
+    val parent: TEnv?,
+    val vars: MutableMap<String, Binding> = HashMap(),
+    val fn: FnCtx? = parent?.fn,
+    val typeParams: Map<String, TParam> = parent?.typeParams ?: emptyMap(),
+    val prefix: String = parent?.prefix ?: "",
+    /** 囲んでいる trait の型引数の名前。中の let の型に書いた T! は、let のものではなく trait のものを指す */
+    val ownerParams: Set<String> = parent?.ownerParams ?: emptySet(),
+) {
+    fun find(name: String): Binding? = vars[name] ?: parent?.find(name)
+}
+
+private val INT = TCon("Int")
+private val DOUBLE = TCon("Double")
+private val STRING = TCon("String")
+private val BOOL = TCon("Bool")
+private val UNIT = TCon("Unit")
+private val LONG = TCon("Long")
+private val FLOAT = TCon("Float")
+private val SHORT = TCon("Short")
+private val BYTE = TCon("Byte")
+private val CHAR = TCon("Char")
+
+/** 組み込みの型の名前 → 値の Java のクラス（箱）*/
+private val BUILTIN_CLASS: Map<String, Class<*>> = mapOf(
+    "Int" to Integer::class.java, "Double" to java.lang.Double::class.java, "Bool" to java.lang.Boolean::class.java,
+    "String" to String::class.java, "Long" to java.lang.Long::class.java, "Float" to java.lang.Float::class.java,
+    "Short" to java.lang.Short::class.java, "Byte" to java.lang.Byte::class.java, "Char" to java.lang.Character::class.java,
+)
+
+/** 数の型の広さ（計算の結果は広い方の型。Byte と Short は Int として計算する）。数でなければ null */
+private fun numRank(t: Ty): Int? = when ((prune(t) as? TCon)?.name) {
+    "Int", "Short", "Byte" -> 0
+    "Long" -> 1
+    "Float" -> 2
+    "Double" -> 3
+    else -> null
+}
+private val RANKED = listOf(INT, LONG, FLOAT, DOUBLE)
+
+/** 値を渡すときに、どこまで数を変換するか。NONE … しない、WIDEN … 広げる（宣言・代入・レコード）、JAVA … Double → Float も（Java の引数）*/
+private enum class Conv { NONE, WIDEN, JAVA }
+private fun seq(t: Ty) = TCon("Seq", listOf(t))
+
+fun prune(t: Ty): Ty {
+    var x = t
+    while (x is TMeta) x = x.ref ?: return x
+    return x
+}
+
+fun showTy(t0: Ty): String = when (val t = prune(t0)) {
+    is TCon -> if (t.args.isEmpty()) t.name else t.name + t.args.joinToString(", ", "<", ">") { showTy(it) }
+    is TFun -> {
+        val p = prune(t.p)
+        (if (p is TFun) "(${showTy(p)})" else showTy(p)) + " -> " + showTy(t.r)
+    }
+    is TMeta -> "?"
+    is TParam -> t.name
+    is TRec -> if (t.args.isEmpty()) t.def.name else t.def.name + t.args.joinToString(", ", "<", ">") { showTy(it) }
+    is TJava -> t.clazz.simpleName
+    is TTrait -> if (t.args.isEmpty()) t.def.name else t.def.name + t.args.joinToString(", ", "<", ">") { showTy(it) }
+    is TEnum -> if (t.args.isEmpty()) t.def.name else t.def.name + t.args.joinToString(", ", "<", ">") { showTy(it) }
+    is TTypeValue -> "型 " + when (val e = t.of) {
+        is TypeEntity.Builtin -> e.name
+        is TypeEntity.Record -> e.def.name
+        is TypeEntity.Java -> e.clazz.simpleName
+        is TypeEntity.Trait -> e.def.name
+        is TypeEntity.Enum -> e.def.name
+    }
+    is TNs -> "namespace ${t.ns.name}"
+    TDyn -> "Dyn"
+}
+
+private fun isCon(t: Ty, name: String) = prune(t).let { it is TCon && it.name == name }
+private fun isNum(t: Ty) = numRank(t) != null
+
+// ============================================================
+
+class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = null) {
+
+    private var nextId = 0
+    private fun fresh() = TMeta(nextId++)
+    private fun param(name: String) = TParam(name, nextId++)
+
+    private val root = TEnv(null)
+    private val builtinNs = HashMap<String, NsInfo>()       // Seq や Int に付け足した namespace
+    private val javaNs = HashMap<Class<*>, NsInfo>()
+    private val ifBinding = Binding(Scheme(emptyList(), TDyn), false)
+
+    private lateinit var program: ProgramAst
+
+    // ---- 検査の結果（コンパイラがプリミティブで持つかを決めるのに使う）----
+    val nodeTypes = IdentityHashMap<INode, Ty>()          // 式の型
+    val declTypes = IdentityHashMap<NodeVarDecl, Ty>()    // let / var の型
+    val paramTypes = IdentityHashMap<NodeFunction, Ty>()  // 関数の引数（it を含む）の型
+    val javaCalls = IdentityHashMap<INode, JavaCall>()     // 静的に決まった Java のメソッド・コンストラクタの呼び出し
+    val javaRefs = IdentityHashMap<INode, JavaRef>()       // 値として取り出した Java のメソッド（T.m / obj$m）
+    val javaPartials = IdentityHashMap<INode, JavaPartial>() // メソッド参照への部分適用
+    val javaFields = IdentityHashMap<INode, JavaField>()   // static フィールドと enum の定数（CLASS.NAME）
+    val recordFields = IdentityHashMap<INode, RecordField>()   // obj$field（レコードのフィールド）
+    val dollarMembers = IdentityHashMap<INode, DollarMember>() // obj$m（namespace のメンバー）
+    /** trait の型の値への x$m（JVM の interface のメソッドで呼べる）*/
+    val traitCalls = IdentityHashMap<NodeDollar, TraitCall>()
+    /** 型の定義のノード → 型検査器の定義 */
+    val recordDefs = IdentityHashMap<NodeRecordType, TRecordDef>()
+    val traitDefs = IdentityHashMap<NodeTrait, TTraitDef>()
+    /** 静的に候補が決まったオーバーロードの呼び出し（target が NodeVar の NodeCall → 候補の宣言）*/
+    val overloadCalls = IdentityHashMap<NodeCall, NodeVarDecl>()
+    private val checkedFiles = HashSet<Int>()
+    private val hoisted = IdentityHashMap<INode, Scheme>()
+    private var declName: String? = null                    // 宣言中のレコード型の名前
+    val enumDefs = IdentityHashMap<NodeEnum, TEnumDef>()
+    /** 静的に決まった $x の左辺（0: self、1: it）*/
+    val subjectChoice = IdentityHashMap<NodeDollarSubject, Int>()
+    /** 静的に決まったパターンのバリアント（コンパイル版は instanceof と getfield で調べる）*/
+    val patternVariants = IdentityHashMap<Pattern.Variant, TRecordDef>()
+    /** 網羅の検査が静的に済んだ（または要らない）match。実行時には検査しない */
+    val matchChecked: MutableSet<NodeMatch> = java.util.Collections.newSetFromMap(IdentityHashMap())
+    private var currentSelf: TRecordDef? = null // 本体を検査中のレコード型
+    private val pendingBodies = ArrayList<Triple<TRecordDef, INode, TEnv>>()
+
+    /** ユーザーのノード（#( ) や # など）の型規則 */
+    companion object {
+        val rules = HashMap<Class<*>, (INode, CakeTypeChecker, TEnv) -> Ty>()
+        inline fun <reified T : INode> rule(noinline f: (T, CakeTypeChecker, TEnv) -> Ty) {
+            @Suppress("UNCHECKED_CAST")
+            rules[T::class.java] = f as (INode, CakeTypeChecker, TEnv) -> Ty
+        }
+    }
+
+    init {
+        for (n in listOf("Int", "Double", "String", "Bool", "Unit", "Dyn", "Seq", "Map", "Function", "Long", "Float", "Short", "Byte", "Char")) {
+            root.vars[n] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Builtin(n))), false)
+        }
+        root.vars["_"] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Builtin("Dyn"))), false)
+        for (n in runtimeNames) {
+            if (n in root.vars) continue
+            root.vars[n] = when {
+                n == "if" -> ifBinding
+                else -> runtimeType(n)?.let { Binding(Scheme(emptyList(), it), false) } ?: Binding(builtinScheme(n), false)
+            }
+        }
+    }
+
+    /** 組み込みの enum Maybe の定義 */
+    val maybeDef: TEnumDef by lazy {
+        val prev = declName
+        declName = BuiltinMaybe.NAME
+        val tv = try { enumType(BuiltinMaybe.node, root) } finally { declName = prev }
+        root.vars[BuiltinMaybe.NAME] = Binding(Scheme(emptyList(), tv), false)
+        enumDefs[BuiltinMaybe.node]!!
+    }
+
+    /** 組み込みの trait Seq の定義（型としては TCon("Seq")）*/
+    private val seqTrait: TTraitDef by lazy {
+        TTraitDef(SeqTrait.NAME).also { d ->
+            val it = fn(TTrait(d, emptyList(), isSelf = true), UNIT, TEnum(maybeDef, listOf(TDyn)))
+            d.abstracts["iterator"] = it
+            d.ns.members["iterator"] = Binding(Scheme(emptyList(), it), false, 1)
+        }
+    }
+
+    /** @ や impl<…> に書いた値が trait なら、その定義 */
+    private fun traitOf(tv: Ty): TTraitDef? = when (val e = (tv as? TTypeValue)?.of) {
+        is TypeEntity.Trait -> e.def
+        is TypeEntity.Builtin -> if (e.name != SeqTrait.NAME) null else seqTrait.also { d ->
+            // 既定の実装の名前（あとから namespace Seq に足したものも含む）
+            d.defaults += SeqOps.table.keys + builtinNs["Seq"]?.members?.keys.orEmpty() +
+                rt?.let { r -> CakeSeq.Type.namespace(r).scope.localNames() }.orEmpty() - setOf("Self", "iterator")
+        }
+        else -> null
+    }
+
+    /** @Seq を実装したレコードの値か */
+    private fun isSeqRec(t: Ty): Boolean = prune(t).let { it is TRec && SeqTrait.isSeqRecord(it.def.node) }
+
+    /** Seq として扱える値なら、その要素の型 */
+    private fun seqElem(t0: Ty): Ty? = when (val t = prune(t0)) {
+        is TCon -> if (t.name == "Seq") t.args[0] else null
+        is TJava -> if (isSeqLike(t.clazz)) elemOf(t) else null
+        is TRec -> if (isSeqRec(t)) TDyn else null
+        else -> null
+    }
+
+    /** xs$m（m は SeqOps の関数）。コンパイル版は SeqOps のメソッドを直接呼ぶ */
+    val seqMembers = IdentityHashMap<NodeDollar, String>()
+
+    private fun maybe(t: Ty): Ty = TEnum(maybeDef, listOf(t))
+
+    /** ないかもしれない値を返す Seq の関数の、戻り値の型（それ以外は Dyn）*/
+    private fun seqResult(name: String, elem: Ty): Ty = when (name) {
+        "first", "last", "get", "find", "min", "max" -> maybe(elem)
+        "mean" -> maybe(DOUBLE)
+        "reduce" -> maybe(TDyn)
+        else -> TDyn
+    }
+
+    /** Maybe か、そのバリアントの型か */
+    private fun isMaybe(t: Ty): Boolean = enumView(t)?.def === maybeDef
+
+    /** 関数の値になる式（最後の式、return の値）→ その関数の戻り値の型 */
+    private val results = IdentityHashMap<INode, Ty>()
+
+    /** 型が Maybe の引数・戻り値の、中身の数の型の名前（数でなければ ""）。Maybe でなければ null */
+    fun boxKind(t: Ty?): String? = t?.let { prune(it) }?.takeIf { it is TEnum && it.def === maybeDef }
+        ?.let { m -> (prune((m as TEnum).args[0]) as? TCon)?.name?.takeIf { isNum(TCon(it)) } ?: "" }
+
+    /** Maybe に包んでから関数の値にする式 */
+    fun boxSites(): Map<INode, String> = IdentityHashMap<INode, String>().also { out ->
+        for ((n, r) in results) if (nodeTypes[n]?.let { isMaybe(it) } != true) boxKind(r)?.let { out[n] = it }
+    }
+
+    fun check(p: ProgramAst) {
+        // Maybe を使う組み込みの型は、Maybe の定義ができてから決める
+        for ((n, t) in listOf("tryInt" to INT, "tryDouble" to DOUBLE)) if (n in root.vars) root.vars[n] = Binding(Scheme(emptyList(), fn(TDyn, maybe(t))), false)
+        program = p
+        checkedFiles += 0
+        checkBlock(p.files[0].ast.children, root)
+    }
+
+    // ---------- エラー ----------
+
+    private fun err(n: INode?, msg: String): Nothing = throw CakeError("型エラー: $msg", n?.pos)
+    private fun errAt(pos: SourcePos?, msg: String): Nothing = throw CakeError("型エラー: $msg", pos)
+
+    private fun expect(actual: Ty, expected: Ty, n: INode?, what: String = "") {
+        if (!unify(actual, expected)) {
+            err(n, (if (what.isEmpty()) "" else "$what: ") + "型が合いません（期待: ${showTy(expected)}、実際: ${showTy(actual)}）")
+        }
+    }
+
+    /**
+     * 代入できるか。Java の型へは、そのサブクラスの値も渡せる（String → CharSequence など）。
+     * 実行時に値を変換する場所では、conv に応じて数の型を変換してよい。
+     */
+    private fun assign(actual: Ty, expected: Ty, n: INode?, what: String = "", conv: Conv = Conv.NONE) {
+        val e = prune(expected)
+        if (conv != Conv.NONE) {
+            val a = prune(actual)
+            val ec = (e as? TCon)?.let { BUILTIN_CLASS[it.name] }
+            val ac = (a as? TCon)?.let { BUILTIN_CLASS[it.name] }
+            if (ec != null && ac != null && (canWiden(ac, ec) || (conv == Conv.JAVA && a.name == "Double" && e.name == "Float"))) return
+            if (isCon(e, "Seq") && a is TJava && (isSeqLike(a.clazz) || Collection::class.java.isAssignableFrom(a.clazz))) return
+        }
+        if (e is TFun) { // 型を関数として渡す（xs ~ map java.io.File など）
+            val a = prune(actual)
+            if (a is TTypeValue) ctorType(a.of)?.let { if (unify(it, e)) return }
+        }
+        if (e is TTrait) {
+            val a = prune(actual)
+            if (a is TRec && e.def in a.def.traits) {
+                val impl = traitView(a, e.def)
+                if (impl.args.indices.all { unify(impl.args[it], e.args[it]) }) return
+                err(n, "${what.ifEmpty { "値" }}: 型が合いません（期待: ${showTy(e)}、${a.def.name} の実装: ${showTy(impl)}）")
+            }
+            if (a is TRec) err(n, "${what.ifEmpty { "値" }}: ${a.def.name} は ${e.def.name} を実装していません")
+        }
+        if (isCon(e, "Seq") && isSeqRec(actual)) { dynify(e); return }
+        // Maybe<T> の場所に T の値: 実行時に Maybe.Value に包む
+        if (isMaybe(e)) {
+            val a = prune(actual)
+            if (a !is TDyn && a !is TMeta && !isMaybe(a)) { assign(actual, (e as TEnum).args[0], n, what, conv); return }
+        }
+        if (e is TEnum) {
+            val a = prune(actual)
+            if (a is TRec && a.def.enumOf === e.def) {
+                if (a.args.indices.all { unify(a.args[it], e.args[it]) }) return
+            }
+        }
+        if (e is TJava) {
+            val a = classOfStatic(actual)
+            // プリミティブとその箱（float と Float など）は同じものとして扱う
+            if (a != null && e.clazz.boxed().isAssignableFrom(a.boxed())) return
+        }
+        expect(actual, expected, n, what)
+    }
+
+    // ---------- 単一化 ----------
+
+    fun unify(a: Ty, b: Ty): Boolean {
+        val x = prune(a)
+        val y = prune(b)
+        if (x === y) return true
+        // Dyn と合わせた型の中の未定の部分は Dyn にする（Dyn の Seq を map すると、要素は Dyn）
+        if (x is TDyn) { dynify(y); return true }
+        if (y is TDyn) { dynify(x); return true }
+        if (x is TMeta) { if (occurs(x, y)) return false; x.ref = y; return true }
+        if (y is TMeta) { if (occurs(y, x)) return false; y.ref = x; return true }
+        return when {
+            x is TCon && y is TCon -> x.name == y.name && x.args.size == y.args.size &&
+                x.args.indices.all { unify(x.args[it], y.args[it]) }
+            x is TFun && y is TFun -> unify(x.p, y.p) && unify(x.r, y.r)
+            x is TRec && y is TRec -> x.def === y.def && x.args.indices.all { unify(x.args[it], y.args[it]) }
+            x is TParam && y is TParam -> x.id == y.id
+            x is TJava && y is TJava -> x.clazz.isAssignableFrom(y.clazz) || y.clazz.isAssignableFrom(x.clazz)
+            x is TNs && y is TNs -> x.ns === y.ns
+            x is TTrait && y is TTrait -> x.def === y.def && x.args.indices.all { unify(x.args[it], y.args[it]) }
+            x is TEnum && y is TEnum -> x.def === y.def && x.args.indices.all { unify(x.args[it], y.args[it]) }
+            else -> false
+        }
+    }
+
+    private fun dynify(t: Ty) {
+        when (val x = prune(t)) {
+            is TMeta -> x.ref = TDyn
+            is TCon -> x.args.forEach { dynify(it) }
+            is TFun -> { dynify(x.p); dynify(x.r) }
+            is TRec -> x.args.forEach { dynify(it) }
+            is TEnum -> x.args.forEach { dynify(it) }
+            is TTrait -> x.args.forEach { dynify(it) }
+            else -> {}
+        }
+    }
+
+    private fun occurs(m: TMeta, t: Ty): Boolean = when (val x = prune(t)) {
+        m -> true
+        is TCon -> x.args.any { occurs(m, it) }
+        is TFun -> occurs(m, x.p) || occurs(m, x.r)
+        is TRec -> x.args.any { occurs(m, it) }
+        is TEnum -> x.args.any { occurs(m, it) }
+        is TTrait -> x.args.any { occurs(m, it) }
+        else -> false
+    }
+
+    private fun instantiate(s: Scheme): Ty {
+        if (s.params.isEmpty()) return s.ty
+        val map = s.params.associateWith { fresh() as Ty }
+        return subst(s.ty, map)
+    }
+
+    private fun subst(t: Ty, map: Map<TParam, Ty>): Ty = when (val x = prune(t)) {
+        is TParam -> map[x] ?: x
+        is TCon -> if (x.args.isEmpty()) x else TCon(x.name, x.args.map { subst(it, map) })
+        is TFun -> TFun(subst(x.p, map), subst(x.r, map))
+        is TRec -> if (x.args.isEmpty()) x else TRec(x.def, x.args.map { subst(it, map) })
+        is TEnum -> if (x.args.isEmpty()) x else TEnum(x.def, x.args.map { subst(it, map) })
+        is TTrait -> if (x.args.isEmpty()) x else TTrait(x.def, x.args.map { subst(it, map) }, x.isSelf)
+        else -> x
+    }
+
+    /** s の型。型引数 ps は args に、残りの型引数は新しい未定の型にする */
+    private fun open(s: Scheme, ps: List<TParam>, args: List<Ty>): Ty {
+        val map = ps.zip(args).toMap()
+        return subst(s.ty, map + s.params.filter { it !in map }.associateWith { fresh() as Ty })
+    }
+
+    /** レコード r を、実装した trait t として見た型（型引数は、レコードの型引数を r のものに置き換える）*/
+    private fun traitView(r: TRec, t: TTraitDef): TTrait {
+        val map = r.def.params.zip(r.args).toMap()
+        return TTrait(t, (r.def.traitArgs[t] ?: t.params.map { TDyn }).map { subst(it, map) })
+    }
+
+    /** 型引数を持つレコード型の、フィールドの型（型引数を args で置き換える） */
+    private fun fieldTy(r: TRec, i: Int): Ty = subst(r.def.fields[i].second, r.def.params.zip(r.args).toMap())
+
+    /** レコード型に新しい未定の型引数を与える */
+    private fun freshRec(d: TRecordDef): TRec = TRec(d, d.params.map { fresh() })
+
+    private fun fn(vararg ts: Ty): Ty = ts.dropLast(1).foldRight(ts.last()) { p, acc -> TFun(p, acc) }
+
+    // ---------- 組み込みの型 ----------
+
+    private fun gen(vararg names: String, body: (List<TParam>) -> Ty): Scheme {
+        val ps = names.map { param(it) }
+        return Scheme(ps, body(ps))
+    }
+
+    private fun builtinScheme(name: String): Scheme = when (name) {
+        "unit" -> Scheme(emptyList(), UNIT)
+        "out" -> gen("T") { fn(it[0], TDyn) }          // out 自身を返す（"a" ~ out ~ out）
+        "outln" -> gen("T") { fn(it[0], UNIT) }
+        "loop" -> Scheme(emptyList(), fn(fn(UNIT, TDyn), UNIT))
+        "is" -> gen("T") { (t) -> fn(t, TDyn, BOOL) }
+        "and", "or" -> Scheme(emptyList(), fn(TDyn, TDyn, BOOL))
+        "str" -> gen("T") { (t) -> fn(t, STRING) }
+        "in" -> Scheme(emptyList(), fn(TDyn, STRING))
+        "seq" -> Scheme(emptyList(), seq(TDyn)) // (1, "a") ~ seq のように、型の違う値も並べられる
+        "collect" -> Scheme(emptyList(), fn(TDyn, seq(TDyn)))
+        "toInt", "round" -> Scheme(emptyList(), fn(TDyn, INT))
+        "toLong" -> Scheme(emptyList(), fn(TDyn, LONG))
+        "toFloat" -> Scheme(emptyList(), fn(TDyn, FLOAT))
+        "toDouble" -> Scheme(emptyList(), fn(TDyn, DOUBLE))
+        "toShort" -> Scheme(emptyList(), fn(TDyn, SHORT))
+        "toByte" -> Scheme(emptyList(), fn(TDyn, BYTE))
+        "toChar" -> Scheme(emptyList(), fn(TDyn, CHAR))
+        "irange" -> Scheme(emptyList(), fn(INT, INT, TJava(IntProgression::class.java)))
+        "produce" -> Scheme(emptyList(), fn(fn(INT, TDyn), seq(TDyn)))
+        "produceWithSize" -> gen("T") { (t) -> fn(fn(INT, t), INT, seq(t)) }
+        "mean" -> Scheme(emptyList(), fn(TDyn, DOUBLE))
+        "panic" -> gen("T") { (t) -> fn(TDyn, t) }
+        "randInt" -> Scheme(emptyList(), fn(TDyn, INT))
+        "randDouble" -> Scheme(emptyList(), fn(TDyn, DOUBLE))
+        "split" -> Scheme(emptyList(), fn(STRING, STRING, seq(STRING)))
+        "size" -> Scheme(emptyList(), fn(TDyn, INT))
+        "take", "takeLast", "drop", "dropLast" -> gen("T") { (t) -> fn(INT, seq(t), seq(t)) }
+        "append" -> gen("T") { (t) -> fn(t, seq(t), seq(t)) }
+        "indexOf" -> gen("T") { (t) -> fn(t, seq(t), INT) }
+        else -> Scheme(emptyList(), TDyn) // get、dict、map、for など（for / map / filter は inferCall で扱う）
+    }
+
+    /** ランタイムの名前のうち型（Dict など）を、型の値にする */
+    private fun runtimeType(name: String): Ty? {
+        val v = rt?.rootScope?.findLocal(name)?.getValue() ?: return null
+        return when (v) {
+            is SeqTrait -> TTypeValue(TypeEntity.Builtin("Seq"))
+            is CakeTypeObject -> TDyn
+            is JavaSimpleType -> TTypeValue(TypeEntity.Java(v.clazz, null))
+            is WrapperTypeObject -> TTypeValue(TypeEntity.Java(v.clazz, v.paramTypes.map { javaTy(it.clazz) })) // Builder
+            else -> null
+        }
+    }
+
+    /** 実行時に、その型の namespace（prelude の namespace String { … } など）に name があるか */
+    /** 型 t の値に $name が使えるか。分からなければ null */
+    private fun staticHasMember(t0: Ty, name: String): Boolean? = when (val t = prune(t0)) {
+        is TRec -> if (t.def.fields.any { it.first == name } || name in t.def.ns.members || (isSeqRec(t) && seqHas(name))) true else null
+        is TTrait -> if (name in t.def.ns.members) true else null
+        is TCon, is TJava -> if (nsOfInstance(t)?.members?.containsKey(name) == true || runtimeNsHas(t, name) ||
+            javaReceiverClass(t)?.methods?.any { it.name == name } == true) true else null
+        is TFun -> null
+        else -> null
+    }
+
+    /** namespace Seq に name があるか */
+    private fun seqHas(name: String): Boolean = builtinNs["Seq"]?.members?.containsKey(name) == true || runtimeNsHas(seq(TDyn), name)
+
+    private fun runtimeNsHas(t: Ty, name: String): Boolean {
+        val r = rt ?: return false
+        val owner: Any = when (val x = prune(t)) {
+            is TCon -> if (x.name == "Seq") CakeSeq.Type else BUILTIN_CLASS[x.name] ?: return false
+            is TJava -> if (isSeqLike(x.clazz)) CakeSeq.Type else x.clazz
+            else -> return false
+        }
+        return try {
+            when (owner) {
+                is Class<*> -> r.classNamespace(owner).find(r, name) != null
+                is CakeType -> owner.namespace(r).find(r, name) != null
+                else -> false
+            }
+        } catch (_: Exception) {
+            true // 分からなければ実行時に任せる
+        }
+    }
+
+    /** for / map などの要素の型 */
+    private fun elemOf(t: Ty): Ty = when (val x = prune(t)) {
+        is TCon -> if (x.name == "Seq") x.args[0] else TDyn
+        is TJava -> when {
+            IntProgression::class.java.isAssignableFrom(x.clazz) -> INT
+            x.clazz.isArray -> javaTy(x.clazz.componentType)
+            else -> TDyn
+        }
+        else -> TDyn
+    }
+
+    /** a と b の両方になりうる値の型。合わなければ Dyn（if の両方の枝、? の両辺）*/
+    private fun join(a: Ty, b: Ty): Ty {
+        // 同じ enum のバリアントどうしは、その enum
+        val ea = enumView(a)
+        val eb = enumView(b)
+        if (ea != null && eb != null && ea.def === eb.def && (prune(a) !is TRec || prune(b) !is TRec || (prune(a) as TRec).def !== (prune(b) as TRec).def)) {
+            return if (ea.args.indices.all { unify(ea.args[it], eb.args[it]) }) ea else TDyn
+        }
+        return if (unify(a, b)) a else TDyn
+    }
+
+    /** enum かそのバリアントの型なら、enum の型として見たもの */
+    private fun enumView(t: Ty): TEnum? = when (val x = prune(t)) {
+        is TEnum -> x
+        is TRec -> x.def.enumOf?.let { TEnum(it, x.args) }
+        else -> null
+    }
+
+    // ---------- 型式 ----------
+
+    fun resolveType(te: TypeExpr, env: TEnv): Ty = when (te) {
+        is TypeExpr.Fn -> TFun(resolveType(te.param, env), resolveType(te.result, env))
+        is TypeExpr.JClass -> javaTy(loadClass(te.className, te.pos))
+        is TypeExpr.Name -> resolveNamed(te, env)
+    }
+
+    private fun resolveNamed(te: TypeExpr.Name, env: TEnv): Ty {
+        if (te.isParam) {
+            return env.typeParams[te.path[0]]
+                ?: errAt(te.pos, "型引数 ${te.path[0]}! が宣言されていません（let の @ の後の型か、enum や trait の名前の後の <${te.path[0]}!> に書きます）")
+        }
+        val b = env.find(te.path[0]) ?: errAt(te.pos, "型が見つかりません: ${te.path[0]}")
+        var t = prune(instantiate(b.scheme))
+        for (seg in te.path.drop(1)) {
+            val ns = nsOfValue(t) ?: errAt(te.pos, "${showTy(t)} に $seg はありません")
+            val m = ns.members[seg] ?: errAt(te.pos, "${ns.name} に $seg はありません")
+            t = prune(instantiate(m.scheme))
+        }
+        val tv = t as? TTypeValue ?: errAt(te.pos, "型ではありません: $te")
+        val args = te.args.map { resolveType(it, env) }
+        return when (val e = tv.of) {
+            is TypeEntity.Builtin -> when (e.name) {
+                "Seq" -> when (args.size) {
+                    0 -> seq(TDyn)
+                    1 -> seq(args[0])
+                    else -> errAt(te.pos, "Seq の型引数は1つです")
+                }
+                "Map" -> when (args.size) {
+                    0 -> TCon("Map", listOf(TDyn, TDyn))
+                    2 -> TCon("Map", args)
+                    else -> errAt(te.pos, "Map の型引数は2つです")
+                }
+                "Dyn" -> TDyn
+                "Function" -> TFun(TDyn, TDyn)
+                else -> {
+                    if (args.isNotEmpty()) errAt(te.pos, "${e.name} に型引数は付けられません")
+                    TCon(e.name)
+                }
+            }
+            is TypeEntity.Trait -> {
+                val d = e.def
+                when {
+                    args.isEmpty() -> entityTy(e) // 型引数を省略すると Dyn（Self なら、その trait の型引数）
+                    d.params.isEmpty() -> errAt(te.pos, "${d.name} に型引数は付けられません")
+                    args.size == d.params.size -> TTrait(d, args)
+                    else -> errAt(te.pos, "${d.name} の型引数は ${d.params.size} 個です")
+                }
+            }
+            is TypeEntity.Enum -> {
+                val d = e.def
+                when {
+                    args.size == d.params.size -> TEnum(d, args)
+                    args.isEmpty() -> TEnum(d, d.params.map { TDyn })
+                    else -> errAt(te.pos, "${d.name} の型引数は ${d.params.size} 個です")
+                }
+            }
+            is TypeEntity.Record -> {
+                val d = e.def
+                when {
+                    args.size == d.params.size -> TRec(d, args)
+                    args.isEmpty() -> TRec(d, d.params.map { TDyn }) // 型引数を省略すると Dyn
+                    else -> errAt(te.pos, "${d.name} の型引数は ${d.params.size} 個です")
+                }
+            }
+            is TypeEntity.Java -> javaTy(e.clazz)
+        }
+    }
+
+    private fun entityTy(e: TypeEntity): Ty = when (e) {
+        is TypeEntity.Builtin -> when (e.name) {
+            "Seq" -> seq(TDyn)
+            "Map" -> TCon("Map", listOf(TDyn, TDyn))
+            "Dyn" -> TDyn
+            "Function" -> TFun(TDyn, TDyn)
+            else -> TCon(e.name)
+        }
+        is TypeEntity.Record -> TRec(e.def, e.def.params.map { TDyn })
+        is TypeEntity.Java -> javaTy(e.clazz)
+        is TypeEntity.Trait -> TTrait(e.def, e.selfArgs ?: e.def.params.map { TDyn }, isSelf = e.selfArgs != null)
+        is TypeEntity.Enum -> TEnum(e.def, e.def.params.map { TDyn })
+    }
+
+    /** 型として使われたノード（<...> の中など）を型にする */
+    private fun typeFromNode(n: INode, env: TEnv): Ty {
+        if (n is NodeTypeExpr) return resolveType(n.type, env)
+        val t = prune(infer(n, env))
+        return (t as? TTypeValue)?.let { entityTy(it.of) } ?: err(n, "型ではありません: ${showTy(t)}")
+    }
+
+    private fun loadClass(name: String, pos: SourcePos?): Class<*> = try {
+        Class.forName(name)
+    } catch (e: ClassNotFoundException) {
+        errAt(pos, "クラスが見つかりません: $name")
+    }
+
+    // ---------- namespace ----------
+
+    private fun nsOfValue(t: Ty): NsInfo? = when (val x = prune(t)) {
+        is TNs -> x.ns
+        is TTypeValue -> when (val e = x.of) {
+            is TypeEntity.Record -> e.def.ns
+            is TypeEntity.Trait -> e.def.ns
+            is TypeEntity.Enum -> e.def.ns
+            is TypeEntity.Builtin -> builtinNs.getOrPut(e.name) { NsInfo(e.name) }
+            is TypeEntity.Java -> javaNs.getOrPut(e.clazz) { NsInfo(e.clazz.simpleName) }
+        }
+        else -> null
+    }
+
+    /** 値の型から、$ で引く namespace */
+    private fun nsOfInstance(t: Ty): NsInfo? = when (val x = prune(t)) {
+        is TRec -> x.def.ns
+        is TTrait -> x.def.ns
+        is TCon -> builtinNs[x.name]
+        is TJava -> if (isSeqLike(x.clazz)) builtinNs["Seq"] else javaNs[x.clazz]
+        else -> null
+    }
+
+    // ---------- ブロック ----------
+
+    /** 型注釈つきの let / var は、そのブロックの中で先に宣言しておく（再帰と相互再帰のため） */
+    private fun hoist(children: List<INode>, env: TEnv) {
+        for (c in children) {
+            if (c is NodeVarDecl && c.typeArgs.isNotEmpty()) {
+                val prev = env.vars[c.name]
+                if (prev != null && !prev.overload) continue // エラーは宣言のところで
+                val key = try { c.typeArgs.map { typeFromNode(it, env) } } catch (_: CakeError) { continue }
+                val b = prev ?: Binding(Scheme(emptyList(), TDyn), false, overload = true).also { env.vars[c.name] = it }
+                b.cands += OverloadCand(c, key, c.typeAnn?.let { declScheme(c, env) })
+                continue
+            }
+            if (c is NodeVarDecl && c.typeAnn == null && c.typeArgs.isEmpty() && !env.vars.containsKey(c.name)) {
+                // 型注釈のない let: 宣言より前（関数の本体からの再帰など）の参照は Dyn
+                env.vars[c.name] = Binding(Scheme(emptyList(), TDyn), c.mutable, selfChainOfInit(c.init), c, forward = true)
+                continue
+            }
+            if (c !is NodeVarDecl || c.typeAnn == null) continue
+            if (env.vars.containsKey(c.name)) err(c, "${c.name} は既に宣言されています")
+            // 型注釈に、このブロックで後から定義する型（レコードや trait）が出てくるなら先取りしない（宣言のところで検査する）
+            val s = try { declScheme(c, env) } catch (_: CakeError) { continue }
+            hoisted[c] = s
+            env.vars[c.name] = Binding(s, c.mutable, selfChainOfInit(c.init), c)
+        }
+    }
+
+    private fun declScheme(c: NodeVarDecl, env: TEnv): Scheme {
+        val ps = c.typeParams.filter { it !in env.ownerParams }.map { param(it) }
+        val envT = TEnv(env, typeParams = env.typeParams + ps.associateBy { it.name })
+        return Scheme(ps, resolveType(c.typeAnn!!, envT))
+    }
+
+    private fun selfChainOfInit(init: INode) = if (init is NodeFunction) CakeLinker.selfChainOf(init) else 0
+
+    fun checkBlock(children: List<INode>, env: TEnv): Ty {
+        hoist(children, env)
+        var t: Ty = UNIT
+        for (c in children) {
+            t = infer(c, env)
+            drainBodies()
+        }
+        return t
+    }
+
+    /** 関数本体: 最後の文の値を ret に合わせる */
+    private fun checkBody(block: NodeBlock, env: TEnv, ret: Ty) {
+        val cs = block.children
+        if (cs.isEmpty()) { expect(UNIT, ret, block, "関数の値"); return }
+        hoist(cs, env)
+        for (i in 0 until cs.size - 1) {
+            infer(cs[i], env)
+            drainBodies()
+        }
+        val last = cs.last()
+        results[last] = ret
+        if (last is NodeFunction) checkFn(last, ret, env)
+        else {
+            val t = infer(last, env)
+            // Unit を返す関数が else のない if で終わるとき: if は文で、その値は使わない
+            if (!(isCon(ret, "Unit") && last is NodeCall && isIfWithoutElse(last, env))) assign(t, ret, last, "関数の値")
+        }
+        drainBodies()
+    }
+
+    private fun drainBodies() {
+        while (pendingBodies.isNotEmpty()) {
+            val (def, body, env) = pendingBodies.removeAt(0)
+            val prev = currentSelf
+            currentSelf = def
+            try { checkNsBody(def.ns, body, env, TTypeValue(TypeEntity.Record(def))) } finally { currentSelf = prev }
+            checkFieldTraits(def)
+        }
+    }
+
+    private fun checkNsBody(ns: NsInfo, body: INode, env: TEnv, self: Ty?) {
+        val nsEnv = TEnv(env, vars = ns.members, prefix = ns.name + ".")
+        if (self != null) ns.members.putIfAbsent("Self", Binding(Scheme(emptyList(), self), false))
+        if (body is NodeBlock) checkBlock(body.children, nsEnv) else infer(body, nsEnv)
+    }
+
+    private fun declare(env: TEnv, name: String, b: Binding, n: INode) {
+        if (env.vars.containsKey(name)) err(n, "$name は既に宣言されています")
+        env.vars[name] = b
+    }
+
+    // ---------- 関数 ----------
+
+    /** 期待する型に合わせて関数リテラルを検査する */
+    fun checkFn(f: NodeFunction, expected: Ty, env: TEnv): Ty {
+        if (isMaybe(expected)) return checkFn(f, enumView(expected)!!.args[0], env) // (Int -> Int)? の場所
+        when (val e = prune(expected)) {
+            is TFun -> {
+                val ann = f.paramType?.let { resolveType(it, env) }
+                val p = if (ann != null) {
+                    assign(e.p, ann, f, "引数 ${f.paramName}")
+                    ann
+                } else {
+                    val p0 = prune(e.p)
+                    if (p0 is TMeta && (f.paramName != null || f.isDestructuring)) p0.ref = TDyn // 型注釈のない引数は Dyn
+                    prune(p0)
+                }
+                val bodyEnv = TEnv(env, fn = if (f.paramName != null || f.isDestructuring) FnCtx(e.r) else env.fn)
+                bindParam(f, p, bodyEnv)
+                checkBody(f.block, bodyEnv, e.r)
+                if (f.paramName == null) prune(p).let { if (it is TMeta) it.ref = UNIT }
+                return TFun(p, e.r).also { nodeTypes[f] = it }
+            }
+            is TDyn -> return checkFn(f, TFun(TDyn, TDyn), env)
+            is TMeta -> {
+                val t = inferFn(f, env)
+                expect(t, e, f)
+                return t
+            }
+            else -> err(f, "ここには関数を置けません（期待: ${showTy(e)}）")
+        }
+    }
+
+    /** 引数を本体の環境に置く。{ (a, b) | … } の分割代入の名前は Dyn */
+    private fun bindParam(f: NodeFunction, p: Ty, bodyEnv: TEnv) {
+        val d = f.param as? CakeArgument.Destructuring
+        if (d != null) {
+            for (nm in d.names) {
+                val x = nm.removePrefix("_")
+                if (x.isNotEmpty()) bodyEnv.vars[x] = Binding(Scheme(emptyList(), TDyn), false)
+            }
+        } else {
+            bodyEnv.vars[f.paramName ?: "it"] = Binding(Scheme(emptyList(), p), false)
+        }
+        paramTypes[f] = p
+    }
+
+    /** 文脈のない関数リテラル */
+    private fun inferFn(f: NodeFunction, env: TEnv): Ty {
+        val p: Ty = when {
+            f.paramType != null -> resolveType(f.paramType!!, env)
+            f.paramName == null && !f.isDestructuring -> fresh() // 暗黙の it: 本体の使い方で決まらなければ Unit
+            else -> TDyn // 型注釈のない引数は Dyn
+        }
+        val ret = fresh()
+        val bodyEnv = TEnv(env, fn = if (f.paramName != null || f.isDestructuring) FnCtx(ret) else env.fn)
+        bindParam(f, p, bodyEnv)
+        checkBody(f.block, bodyEnv, ret)
+        prune(p).let { if (it is TMeta) it.ref = UNIT }
+        return TFun(p, ret)
+    }
+
+    /** 関数リテラルなら期待する型で、それ以外は推論して合わせる（代入の規則） */
+    private fun checkAssign(n: INode, expected: Ty, env: TEnv, what: String, conv: Conv = Conv.NONE) {
+        if (n is NodeFunction) checkFn(n, expected, env)
+        else if (n is NodeMatch) checkMatchFn(n, expected, env)
+        else assign(infer(n, env), expected, n, what, conv)
+    }
+
+    // ---------- 呼び出し ----------
+
+    /** (target, [引数…]) に平らにする。f(a)(b) の入れ子は f, [a, b] になる */
+    private fun spine(n: NodeCall): Pair<INode, List<INode>> {
+        val groups = ArrayList<List<INode>>()
+        var cur: INode = n
+        while (cur is NodeCall) {
+            groups.add(cur.args)
+            cur = cur.target
+        }
+        return cur to groups.asReversed().flatten()
+    }
+
+    private fun asFun(t: Ty, n: INode): Pair<Ty, Ty> = when (val x = prune(t)) {
+        is TFun -> x.p to x.r
+        is TDyn -> TDyn to TDyn
+        is TMeta -> {
+            val p = fresh()
+            val r = fresh()
+            x.ref = TFun(p, r)
+            p to r
+        }
+        is TRec if isSeqRec(x) -> TDyn to seq(TDyn) // 末尾に足す
+        is TCon -> if (x.name == "Seq") x.args[0] to x else err(n, "関数ではありません: ${showTy(x)}")
+        is TTypeValue -> asFun(ctorType(x.of) ?: err(n, "${showTy(x)} は呼び出せません"), n)
+        else -> err(n, "関数ではありません: ${showTy(x)}")
+    }
+
+    private fun ctorType(e: TypeEntity): Ty? = when (e) {
+        is TypeEntity.Record -> {
+            val r = freshRec(e.def)
+            fn(*(e.def.fields.indices.map { fieldTy(r, it) } + r).toTypedArray())
+        }
+        is TypeEntity.Java -> e.ctorParams?.let { ps ->
+            if (ps.isEmpty()) fn(TDyn, javaTy(e.clazz)) else fn(*(ps + javaTy(e.clazz)).toTypedArray())
+        } ?: if (JavaConstructors.of(e.clazz).isEmpty()) null else fn(TDyn, TDyn) // <型> なし: 引数から選ぶ
+        is TypeEntity.Builtin, is TypeEntity.Trait, is TypeEntity.Enum -> null
+    }
+
+    // ---------- オーバーロード ----------
+
+    private object SeqKey
+    private object FnArg
+
+    /** 型の、実行時の型の比較に使う形（クラス、SeqKey、レコードの定義）。実行時の型が決まらなければ null */
+    private fun keyOf(t: Ty): Any? = when (val x = prune(t)) {
+        is TDyn -> Any::class.java // _
+        is TCon -> when (x.name) {
+            "Unit" -> Unit::class.java
+            "Seq" -> SeqKey
+            else -> BUILTIN_CLASS[x.name]
+        }
+        is TFun -> CakeFunction::class.java
+        is TJava -> x.clazz.boxed()
+        is TRec -> x.def
+        else -> null
+    }
+
+    /** 引数の、実行時の型。静的に1つに決まらなければ null（関数は FnArg）*/
+    private fun actualOf(t: Ty): Any? = when (val x = prune(t)) {
+        is TDyn, is TMeta -> null
+        is TFun -> FnArg
+        is TJava -> if (Modifier.isFinal(x.clazz.modifiers)) x.clazz.boxed() else null // サブクラスかもしれない
+        else -> keyOf(x)
+    }
+
+    private fun keyAssign(k: Any?, other: Any?): Boolean = when {
+        k == Any::class.java -> true // _ は何でも受け取る
+        k is Class<*> && other is Class<*> -> k.isAssignableFrom(other)
+        k === SeqKey && other is TRecordDef -> SeqTrait.isSeqRecord(other.node)
+        else -> k === other
+    }
+
+    private fun overloadCall(n: NodeCall, b: Binding, env: TEnv): Ty {
+        val name = (n.target as NodeVar).name
+        val argTys = n.args.map { if (it is NodeFunction) null else infer(it, env) }
+        val actual = argTys.map { t -> if (t == null) FnArg else actualOf(t) }
+        val keys = b.cands.map { c -> c.key.map(::keyOf) }
+        val unknown = actual.any { it == null } || keys.any { k -> k.any { it == null } }
+        val choice = if (unknown) OverloadChoice.Unknown else selectOverload<Any?, Any?>(
+            keys, actual,
+            eq = { k, a -> a !== FnArg && k == a },
+            assign = { k, a ->
+                when {
+                    a === FnArg -> when {
+                        k == Any::class.java || k == CakeFunction::class.java -> true
+                        k === SeqKey || k is TRecordDef -> false
+                        k is Class<*> && k.isInterface -> null // 実行時の関数のクラスによる
+                        else -> false
+                    }
+                    else -> keyAssign(k, a)
+                }
+            },
+            keyAssign = ::keyAssign,
+        )
+        val ty: Ty = when (choice) {
+            is OverloadChoice.Chosen -> {
+                val cand = b.cands[choice.index]
+                overloadCalls[n] = cand.decl
+                cand.scheme?.let { instantiate(it) } ?: TDyn
+            }
+            OverloadChoice.None -> err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
+            OverloadChoice.Ambiguous, OverloadChoice.Unknown -> TDyn // 実行時に選ぶ（残りの引数を待って選ぶこともある）
+        }
+        nodeTypes[n.target] = ty
+        return applyArgs(ty, n.args, env, n, argTys)
+    }
+
+    /** 関数の型 ft に引数を順に渡したときの型（引数の型を検査する）*/
+    private fun applyArgs(ft0: Ty, args: List<INode>, env: TEnv, n: INode, known: List<Ty?>? = null): Ty {
+        var ft = ft0
+        val ps = ArrayList<Ty>()
+        for (a in args) {
+            val (p, r) = asFun(ft, n)
+            ps += p
+            ft = r
+        }
+        args.forEachIndexed { i, a ->
+            if (a !is NodeFunction && a !is NodeMatch) assign(known?.getOrNull(i) ?: infer(a, env), ps[i], a, "${i + 1}番目の引数")
+        }
+        args.forEachIndexed { i, a -> if (a is NodeFunction) checkFn(a, ps[i], env) }
+        args.forEachIndexed { i, a -> if (a is NodeMatch) checkMatchFn(a, ps[i], env) }
+        return ft
+    }
+
+    /** 組み込みの name（ユーザーが同じ名前を宣言していない）か */
+    private fun isBuiltin(target: INode, name: String, env: TEnv): Boolean =
+        target is NodeVar && target.name == name && target.typeArgs == null && env.find(name) === root.vars[name]
+
+    private fun isIfWithoutElse(n: NodeCall, env: TEnv): Boolean {
+        val (target, args) = spine(n)
+        return target is NodeVar && target.name == "if" && env.find("if") === ifBinding && args.size == 2
+    }
+
+    /** cond ~ if { A } の then の値の型（else がないので、cond が偽なら Maybe.Null） */
+    private fun ifThen(n: NodeCall, env: TEnv): Ty? {
+        val (target, args) = spine(n)
+        if (target !is NodeVar || target.name != "if" || env.find("if") !== ifBinding || args.size != 2) return null
+        if (args.any { it is NodeVar && it.isUnderscore() }) return null
+        expect(infer(args[1], env), BOOL, args[1], "if の条件")
+        val t = fresh()
+        checkAssign(args[0], TFun(UNIT, t), env, "if のブロック")
+        return t
+    }
+
+    /** l ? r: l が Maybe.Null なら r、Maybe.Value ならその中身 */
+    private fun question(n: NodeQuestion, env: TEnv): Ty {
+        val l = n.left
+        val thenTy = (l as? NodeCall)?.let { ifThen(it, env) }
+        if (thenTy != null) {
+            nodeTypes[l] = TDyn
+            return join(thenTy, infer(n.right, env))
+        }
+        val a = prune(infer(l, env))
+        val b = infer(n.right, env)
+        if (a is TDyn) { return TDyn }
+        // Maybe: Value なら value（型は T）、Null なら右辺
+        val m = enumView(a)
+        if (m != null && m.def === maybeDef) {
+            return when {
+                a is TRec && a.def.variantName == "Null" -> b
+                a is TRec && a.def.variantName == "Value" -> m.args[0]
+                else -> join(m.args[0], b)
+            }
+        }
+        return join(a, b)
+    }
+
+    private fun inferCall(n: NodeCall, env: TEnv): Ty {
+        val (target, args) = spine(n)
+
+        // v ~ match { … }: 値の型を先に決めてから枝を検査する
+        if (n.target is NodeMatch && n.args.size == 1) {
+            val m = n.target
+            val s = infer(n.args[0], env)
+            val r = matchType(m, s, env)
+            nodeTypes[m] = TFun(s, r)
+            return r
+        }
+
+        // r ~ [x: 1] / r ~ R[x: 1]: レコードのコピー
+        if (n.target is NodeCopy && n.args.size == 1) {
+            val s = infer(n.args[0], env)
+            val t = copyType(n.target, s, env)
+            nodeTypes[n.target] = TFun(s, t)
+            return t
+        }
+
+        // n ~ repeat { i | … }
+        if (args.size == 2 && isBuiltin(target, "repeat", env)) {
+            expect(infer(args[1], env), INT, args[1], "repeat の回数")
+            checkArity(args[0], 1, "repeat", n)
+            checkAssign(args[0], TFun(INT, TDyn), env, "repeat のブロック")
+            return UNIT
+        }
+
+        // Java のメソッド: 引数の数と型から選ぶ
+        if ((target is NodeMember || target is NodeDollar) && args.none { it is NodeVar && it.isUnderscore() }) {
+            val site = javaMember(target, env)
+            if (site != null) {
+                // (b) ~ ((a) ~ obj$m): 内側の呼び出しで選んだメソッドの結果に渡す
+                if (n.target !== target) return applyArgs(infer(n.target, env), n.args, env, n)
+                javaCallSite(n, target, site, env)?.let { return it }
+            }
+        }
+
+        // オーバーロード: 引数の静的な型から候補を選ぶ
+        if (target is NodeVar && target.typeArgs == null && env.find(target.name)?.overload == true &&
+            args.none { it is NodeVar && it.isUnderscore() }) {
+            // f の直接の呼び出し（a ~ f）の引数だけで選ぶ。b ~ (a ~ f) の b はその結果に渡す
+            if (n.target !is NodeVar) return applyArgs(infer(n.target, env), n.args, env, n)
+            return overloadCall(n, env.find(target.name)!!, env)
+        }
+
+        // _ による部分適用と、オーバーロードされた関数: 値は Dyn
+        if (args.any { it is NodeVar && it.isUnderscore() } ||
+            (target is NodeVar && target.typeArgs == null && env.find(target.name)?.overload == true)) {
+            if (!(target is NodeVar && target.typeArgs == null && env.find(target.name)?.overload == true)) infer(target, env)
+            args.forEach { if (!(it is NodeVar && it.isUnderscore())) infer(it, env) }
+            return TDyn
+        }
+
+        // cond ~ if { A }（A の型が T なら T?。偽なら Maybe.Null）  /  cond ~ if { A } { B }
+        if (target is NodeVar && target.name == "if" && env.find("if") === ifBinding && args.size in 2..3) {
+            val cond = args.last()
+            expect(infer(cond, env), BOOL, cond, "if の条件")
+            return if (args.size == 2) {
+                val t = fresh()
+                checkAssign(args[0], TFun(UNIT, t), env, "if のブロック")
+                enumView(t)?.takeIf { it.def === maybeDef } ?: maybe(t) // もともと Maybe なら二重には包まない
+            } else {
+                val t1 = fresh()
+                val t2 = fresh()
+                checkAssign(args[0], TFun(UNIT, t1), env, "if のブロック")
+                checkAssign(args[1], TFun(UNIT, t2), env, "else のブロック")
+                join(t1, t2)
+            }
+        }
+
+        // xs ~ for { x | … }、xs ~ map { … }、xs ~ filter { … }: 要素の型を引数の型にする
+        if (args.size == 2 && (isBuiltin(target, "for", env) || isBuiltin(target, "map", env) || isBuiltin(target, "filter", env))) {
+            val name = (target as NodeVar).name
+            val coll = infer(args[1], env)
+            val e = elemOf(coll)
+            val r = fresh()
+            checkArity(args[0], 1, name, n)
+            checkAssign(args[0], TFun(e, if (name == "map") r else TDyn), env, "$name のブロック")
+            return when (name) {
+                "for" -> UNIT
+                "map" -> if (seqElem(coll) != null) seq(r) else TDyn
+                else -> seqElem(coll)?.let { seq(it) } ?: TDyn
+            }
+        }
+
+        val calleeTy = prune(infer(target, env))
+        // コンストラクタと Java のメソッドは、実行時に数を変換する
+        val conv = when {
+            javaRefs[target] != null || (calleeTy as? TTypeValue)?.of is TypeEntity.Java -> Conv.JAVA
+            calleeTy is TTypeValue -> Conv.WIDEN
+            else -> Conv.NONE
+        }
+        // <型> を書かない Java のコンストラクタ: 引数の数と型から選ぶ
+        ((calleeTy as? TTypeValue)?.of as? TypeEntity.Java)?.takeIf { it.ctorParams == null }?.let { return constructorSite(n, target, it.clazz, env) }
+        // xs$map { x | … } など、関数を受け取る Seq の関数
+        seqCallback(target, args, env)?.let { (i, cb, elem) ->
+            args.forEachIndexed { j, a -> if (j == i) checkCallback(a, cb, elem, env, n) else infer(a, env) }
+            return if (args.size == i + 1 && target is NodeDollar && target in seqMembers) seqResult(cb.name, elem) else TDyn
+        }
+        var ft: Ty = calleeTy
+        val ps = ArrayList<Ty>()
+        for (a in args) {
+            val (p, r) = asFun(ft, n)
+            ps += p
+            ft = r
+        }
+        // 関数リテラル以外を先に（型引数がここで決まる）
+        args.forEachIndexed { i, a ->
+            if (a !is NodeFunction) {
+                val t = infer(a, env)
+                assign(t, ps[i], a, "${i + 1}番目の引数", conv)
+            }
+        }
+        // 関数リテラルは、決まった型を文脈にして検査する
+        args.forEachIndexed { i, a -> if (a is NodeFunction) checkFn(a, ps[i], env) }
+
+        // Java のメソッド・コンストラクタが静的に1つに決まるなら、記録して戻り値の型を使う
+        javaRefs[target]?.let { ref ->
+            val given = args.size + (if (ref.form == RefForm.BOUND) 1 else 0)
+            if (given == ref.arity) {
+                val ret = javaTy(ref.method.returnType)
+                javaCalls[n] = when (ref.form) {
+                    RefForm.STATIC -> JavaCall(ref.method, null, args, ret)
+                    RefForm.RECEIVER_LAST -> JavaCall(ref.method, args.last(), args.dropLast(1), ret)
+                    RefForm.BOUND -> JavaCall(ref.method, ref.receiver, args, ret)
+                }
+                return ret
+            }
+            if (given < ref.arity) {
+                javaPartials[n] = JavaPartial(ref, args)
+                return ft
+            }
+        }
+        constructorCall(target, args, env)?.let { jc ->
+            javaCalls[n] = jc
+            return jc.resultType
+        }
+        return ft
+    }
+
+    // ---------- 演算子 ----------
+
+    private fun arith(n: AbsNodeBinaryOp, env: TEnv, op: String): Ty {
+        val a = prune(infer(n.left, env))
+        val b = prune(infer(n.right, env))
+        if (a is TDyn || b is TDyn) return TDyn
+        if (op == "+") {
+            if (isSeqRec(a) || isSeqRec(b)) return seq(TDyn)
+            if (isCon(b, "Seq") && !isCon(a, "Seq")) { // 値 + Seq は先頭に追加
+                expect(a, (b as TCon).args[0], n.left, "追加する値")
+                return b
+            }
+            if (isCon(a, "Seq")) {
+                if (isCon(b, "Seq")) expect(b, a, n.right, "連結する Seq") else expect(b, (a as TCon).args[0], n.right, "追記する値")
+                return a
+            }
+            if (isCon(a, "String")) return STRING
+            if (isCon(b, "String") && a !is TMeta) return STRING
+        }
+        if (isNum(a) && isNum(b)) return RANKED[maxOf(numRank(a)!!, numRank(b)!!)]
+        if (op == "+" && ((isCon(a, "Char") && numRank(b) == 0) || (numRank(a) == 0 && isCon(b, "Char")))) return CHAR
+        if (op == "-" && isCon(a, "Char") && isCon(b, "Char")) return INT
+        if (op == "-" && isCon(a, "Char") && numRank(b) == 0) return CHAR
+        if (isNumber(a) || isNumber(b)) return TDyn
+        if (a is TMeta || b is TMeta) err(n, "$op の型が決まりません（${showTy(a)} と ${showTy(b)}）。型注釈を書いてください")
+        err(n, "$op に使えない型です: ${showTy(a)} と ${showTy(b)}")
+    }
+
+    /** java.lang.Number のような、どの数か分からない型 */
+    private fun isNumber(t: Ty) = (prune(t) as? TJava)?.clazz?.let { Number::class.java.isAssignableFrom(it) } == true
+
+    private fun logic(n: NodeLogic, env: TEnv): Ty {
+        for ((side, x) in listOf("左辺" to n.left, "右辺" to n.right)) expect(infer(x, env), BOOL, x, "${n.op} の$side")
+        return BOOL
+    }
+
+    private fun ordering(n: AbsNodeBinaryOp, env: TEnv, op: String): Ty {
+        val a = prune(infer(n.left, env))
+        val b = prune(infer(n.right, env))
+        if (a is TDyn || b is TDyn) return BOOL
+        if (isNum(a) && isNum(b)) return BOOL
+        fun text(t: Ty) = isCon(t, "String") || isCon(t, "Char")
+        if (text(a) && text(b)) return BOOL
+        if (isNumber(a) || isNumber(b)) return BOOL
+        if (a is TMeta || b is TMeta) err(n, "$op の型が決まりません（${showTy(a)} と ${showTy(b)}）")
+        err(n, "$op で比べられない型です: ${showTy(a)} と ${showTy(b)}")
+    }
+
+    private fun compose(n: NodeCompose, env: TEnv): Ty {
+        val l = prune(infer(n.left, env))
+        return when {
+            l is TDyn -> { infer(n.right, env); TDyn }
+            l is TFun -> {
+                val c = fresh()
+                checkAssign(n.right, TFun(l.r, c), env, "& の右辺")
+                TFun(l.p, c)
+            }
+            isCon(l, "Seq") -> { // Seq は「追記する関数」
+                val c = fresh()
+                checkAssign(n.right, TFun(l, c), env, "& の右辺")
+                TFun((l as TCon).args[0], c)
+            }
+            l is TMeta -> err(n, "& の左辺の型が決まりません")
+            else -> TCon("Map", listOf(l, infer(n.right, env)))
+        }
+    }
+
+    // ---------- . と $ ----------
+
+    /** javaMember が先に推論した、. や $ の左辺の型（同じ式を2回推論しないため）*/
+    private val inferred = IdentityHashMap<INode, Ty>()
+    private fun inferTarget(n: INode, env: TEnv): Ty = inferred.remove(n) ?: infer(n, env)
+
+    private fun renamed(d: TEnumDef, name: String) = if (d === maybeDef && name == "Fail") "（Maybe.Null に名前が変わりました）" else ""
+
+    private fun member(n: NodeMember, env: TEnv): Ty {
+        val t = prune(inferTarget(n.target, env))
+        if (t is TDyn) return TDyn
+        if (t is TTypeValue) {
+            when (val e = t.of) {
+                is TypeEntity.Record -> {
+                    val i = e.def.fields.indexOfFirst { it.first == n.name }
+                    if (i >= 0) {
+                        val r = freshRec(e.def)
+                        return fn(r, fieldTy(r, i))
+                    }
+                    e.def.ns.members[n.name]?.let { return instantiate(it.scheme) }
+                    err(n, "${e.def.name} に ${n.name} はありません")
+                }
+                is TypeEntity.Java -> {
+                    javaNs[e.clazz]?.members?.get(n.name)?.let { if (n.typeArgNodes == null) return instantiate(it.scheme) }
+                    staticField(e.clazz, n, env)?.let { return it }
+                    return methodRef(e.clazz, n, env)
+                }
+                is TypeEntity.Builtin -> {
+                    builtinNs[e.name]?.members?.get(n.name)?.let { return instantiate(it.scheme) }
+                    val c = BUILTIN_CLASS[e.name] ?: return TDyn // Int.parseInt などの Java のメソッド
+                    staticField(c, n, env)?.let { return it } // Int.MAX_VALUE など
+                    return methodRef(c, n, env)
+                }
+                is TypeEntity.Trait -> {
+                    // IPrintable.println など（既定の実装）。値のないメンバーは呼べない
+                    if (n.name in e.def.abstracts && n.name !in e.def.defaults) err(n, "${e.def.name}.${n.name} には実装がありません")
+                    e.def.ns.members[n.name]?.let { return instantiate(it.scheme) }
+                    err(n, "${e.def.name} に ${n.name} はありません")
+                }
+                is TypeEntity.Enum -> {
+                    e.def.ns.members[n.name]?.let { return instantiate(it.scheme) }
+                    err(n, "${e.def.name} に ${n.name} はありません" + renamed(e.def, n.name))
+                }
+            }
+        }
+        val ns = nsOfValue(t) ?: err(n, ".${n.name} を使えるのは型か namespace だけです: ${showTy(t)}")
+        return instantiate((ns.members[n.name] ?: err(n, "${ns.name} に ${n.name} はありません")).scheme)
+    }
+
+    /**
+     * T.m を、1つに決まるならメソッド参照として記録し、その関数型を返す。
+     *   <型> を明示したとき … その型に完全一致するメソッド
+     *   明示しないとき     … その名前のメソッドが1つだけのとき（実行時の選び方と必ず一致する）
+     * 決まらなければ Dyn（実行時に CakeNativeMethod で選ぶ）。
+     */
+    private fun methodRef(c: Class<*>, n: NodeMember, env: TEnv): Ty {
+        val targs = n.typeArgNodes
+        val m: Method = if (targs != null) {
+            val ps = targs.map { typeFromNode(it, env) }
+            c.methods.firstOrNull { m -> m.name == n.name && sameParams(m, ps) } ?: err(n, "${c.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
+        } else {
+            c.methods.filter { it.name == n.name && !it.isBridge }.singleOrNull() ?: return TDyn
+        }
+        val form = if (Modifier.isStatic(m.modifiers)) RefForm.STATIC else RefForm.RECEIVER_LAST
+        val ref = JavaRef(JavaArgs.accessible(m, c), c, form, null)
+        // クラスの名前が let（か `クラス` そのもの）で決まっているときだけ、静的な参照にできる
+        if (immutableRef(n.target, env)) javaRefs[n] = ref
+        return refType(ref)
+    }
+
+    /**
+     * CLASS.NAME が public static フィールド（enum の定数を含む）なら、その型。
+     * 実行時と同じく、namespace のメンバー → static フィールド → メソッド の順に探す。
+     */
+    private fun staticField(c: Class<*>, n: NodeMember, env: TEnv): Ty? {
+        if (n.typeArgNodes != null) return null
+        val f = try {
+            c.getField(n.name)
+        } catch (_: NoSuchFieldException) {
+            return null
+        }
+        if (!Modifier.isStatic(f.modifiers)) return null
+        if (immutableRef(n.target, env) && Modifier.isPublic(c.modifiers)) javaFields[n] = JavaField(f, c)
+        return javaTy(f.type)
+    }
+
+    /** メソッド参照の関数型（引数を1つずつ受け取る） */
+    private fun refType(ref: JavaRef): Ty {
+        val m = ref.method
+        val ps = m.parameterTypes.map { javaTy(it) }
+        val ret = javaTy(m.returnType)
+        return when (ref.form) {
+            RefForm.STATIC -> if (ps.isEmpty()) fn(TDyn, ret) else fn(*(ps + ret).toTypedArray()) // unit ~ Math.random
+            RefForm.RECEIVER_LAST -> fn(*(ps + javaTy(ref.owner) + ret).toTypedArray())          // レシーバは最後
+            RefForm.BOUND -> fn(*(ps + ret).toTypedArray())
+        }
+    }
+
+    private fun dollar(n: NodeDollar, env: TEnv): Ty {
+        val target = n.target ?: return TDyn // self も it もない $x（実行時のエラー）
+        val t = prune(inferTarget(target, env))
+        if (t is TDyn || t is TFun || t is TEnum) return TDyn // enum の値は、どのバリアントか分からない
+        // 型の本体の中で、型の決まっていない値のフィールド（{ value } の it$value など）: その型の値とみなす
+        if (t is TMeta) currentSelf?.takeIf { d -> d.fields.any { it.first == n.name } }?.let { d ->
+            unify(t, freshRec(d))
+            return dollar(n, env)
+        }
+        // 型の決まっていない値（暗黙の it を使う関数を単独で定義したときなど）: 実行時にまかせる
+        if (t is TMeta) { unify(t, TDyn); return TDyn }
+        if (t is TRec) {
+            val i = t.def.fields.indexOfFirst { it.first == n.name }
+            if (i >= 0) {
+                t.def.node?.let { recordFields[n] = RecordField(it, i) }
+                return fieldTy(t, i)
+            }
+        }
+        // <型> を明示した Java のメソッド: その型に一致するもの
+        if (n.typeArgNodes != null) javaReceiverClass(t)?.let { rc ->
+            val ps = n.typeArgNodes.map { typeFromNode(it, env) }
+            val m = rc.methods.firstOrNull { it.name == n.name && !Modifier.isStatic(it.modifiers) && sameParams(it, ps) }
+                ?: err(n, "${rc.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
+            if (m.parameterCount == 0) return TDyn
+            val ref = JavaRef(JavaArgs.accessible(m, rc), rc, RefForm.BOUND, n.target)
+            javaRefs[n] = ref
+            return refType(ref)
+        }
+        nsOfInstance(t)?.members?.get(n.name)?.let { b ->
+            // trait の let x@Int のようなメンバー: 値そのもの
+            if (t is TTrait && t.def.isProperty(n.name)) {
+                traitCalls[n] = TraitCall(t.def, n.name, 1)
+                return open(b.scheme, t.def.params, t.args)
+            }
+            if (t is TRec && t.def.traits.any { it.isProperty(n.name) }) return open(b.scheme, t.def.params, t.args)
+            if (t !is TTrait) b.decl?.let { if (!b.mutable) dollarMembers[n] = DollarMember(it, b.selfChain) }
+            if (t is TTrait && b.selfChain >= 1) traitCalls[n] = TraitCall(t.def, n.name, b.selfChain)
+            return applySelf(b, t, n)
+        }
+        if (seqElem(t) != null && t !is TRec && n.typeArgNodes == null && n.name in SeqOps.table) {
+            seqMembers[n] = n.name
+            val r = seqResult(n.name, seqElem(t)!!)
+            return if (r is TDyn || SeqOps.table[n.name]!!.arity == 1) r else TFun(TDyn, r)
+        }
+        if (isSeqRec(t) && seqHas(n.name)) return TDyn
+        if (runtimeNsHas(t, n.name) || isCon(t, "Seq")) return TDyn // prelude などの namespace のメンバー
+        // 引数なしの Java のメソッド（"abc"$length など）は、$ の時点で呼ばれる
+        javaReceiverClass(t)?.let { rc ->
+            val m = rc.methods.filter { it.name == n.name && it.parameterCount == 0 && !Modifier.isStatic(it.modifiers) }
+            if (m.size == 1) {
+                val jc = JavaCall(JavaArgs.accessible(m[0], rc), n.target, emptyList(), javaTy(m[0].returnType))
+                javaCalls[n] = jc
+                return jc.resultType
+            }
+            // 引数を取るメソッドが1つだけなら、レシーバを束縛したメソッド参照（obj$m）
+            val ms = rc.methods.filter { it.name == n.name && !Modifier.isStatic(it.modifiers) && !it.isBridge }
+            if (ms.size == 1 && ms[0].parameterCount > 0) {
+                val ref = JavaRef(JavaArgs.accessible(ms[0], rc), rc, RefForm.BOUND, n.target)
+                javaRefs[n] = ref
+                return refType(ref)
+            }
+        }
+        if (t is TCon || t is TJava) return TDyn // Java のメソッド（型が決まらないもの）
+        err(n, "${showTy(t)} に ${n.name} はありません")
+    }
+
+    /** obj$m: self が最後の関数なら残りの引数を待つ関数、そうでなければ obj を渡した結果 */
+    private fun applySelf(b: Binding, objTy: Ty, n: INode): Ty {
+        var t = instantiate(b.scheme)
+        if (b.selfChain >= 2) {
+            val ps = ArrayList<Ty>()
+            repeat(b.selfChain - 1) {
+                val (p, r) = asFun(t, n)
+                ps += p
+                t = r
+            }
+            val (self, r) = asFun(t, n)
+            assign(objTy, self, n, "self")
+            return fn(*(ps + r).toTypedArray())
+        }
+        val (p, r) = asFun(t, n)
+        assign(objTy, p, n, "self")
+        return r
+    }
+
+    // ---------- 分解 ----------
+
+    private fun destructure(n: NodeDestructure, env: TEnv): Ty {
+        val t = prune(infer(n.init, env))
+        fun bind(name: String, ty: Ty) {
+            if (name != "_") declare(env, name, Binding(Scheme(emptyList(), ty), n.mutable), n)
+        }
+        when {
+            t is TRec -> {
+                val size = t.def.fields.size
+                if (size != n.names.size) err(n, "${t.def.name} のフィールドは $size 個ですが、名前が ${n.names.size} 個あります")
+                n.names.forEachIndexed { i, nm -> bind(nm, fieldTy(t, i)) }
+            }
+            isCon(t, "Seq") -> {
+                val e = (t as TCon).args[0]
+                val first = n.names.first()
+                val last = n.names.last()
+                when {
+                    first.startsWith('_') && !last.startsWith('_') -> {
+                        if (first.length > 1) bind(first.drop(1), t)
+                        n.names.drop(1).forEach { bind(it, e) }
+                    }
+                    last.startsWith('_') && !first.startsWith('_') -> {
+                        if (last.length > 1) bind(last.drop(1), t)
+                        n.names.dropLast(1).forEach { bind(it, e) }
+                    }
+                    else -> err(n, "Illegal destruction grammar!")
+                }
+            }
+            t is TDyn -> n.names.forEach { bind(it.removePrefix("_").ifEmpty { "_" }, TDyn) }
+            else -> err(n, "分解できない型です: ${showTy(t)}")
+        }
+        return t
+    }
+
+    // ---------- 式 ----------
+
+    /** 式の型を推論し、結果を nodeTypes に残す */
+    fun infer(n: INode, env: TEnv): Ty {
+        val t = inferRaw(n, env)
+        nodeTypes[n] = t
+        return t
+    }
+
+    private fun inferRaw(n: INode, env: TEnv): Ty = when (n) {
+        is NodeConst -> when (n.value) {
+            is Int -> INT
+            is Double -> DOUBLE
+            is String -> STRING
+            is Boolean -> BOOL
+            is Long -> LONG
+            is Float -> FLOAT
+            Unit -> UNIT
+            else -> TDyn
+        }
+        is NodeBlock -> checkBlock(n.children, env)
+        is NodeVar -> {
+            val b = (if (n.findRoot) root.find(n.name) else env.find(n.name))
+                ?: err(n, if (n.name == "Self") "Self は型の namespace の中でのみ使えます" else "未定義の変数: ${n.name}" + if (n.name in setOf("fail", "Fail", "failable")) "（なくなりました。Maybe.Null を使ってください）" else "")
+            n.typeArgs?.forEach { typeFromNode(it, env) }
+            if (n.typeArgs != null || b.overload) TDyn else instantiate(b.scheme)
+        }
+        is NodeQuestion -> question(n, env)
+        is NodeGetter -> {
+            val a = infer(n.left, env)
+            infer(n.right, env)
+            if (isCon(a, "Seq")) TDyn else TDyn // 範囲外は例外、Map なら値。要素の型は使わない
+        }
+        is NodeSeq -> { n.items.forEach { infer(it, env) }; seq(TDyn) }
+        is NodeMod -> arith(n, env, "%")
+        is NodeVarDecl -> varDecl(n, env)
+        is NodeAssign -> {
+            val b = env.find(n.name) ?: err(n, "未定義の変数: ${n.name}")
+            if (!b.mutable) err(n, "let には再代入できません: ${n.name}")
+            checkAssign(n.valueNode, b.scheme.ty, env, n.name, Conv.WIDEN)
+            b.scheme.ty
+        }
+        is NodeFunction -> inferFn(n, env)
+        is NodeCall -> inferCall(n, env)
+        is NodeReturn -> {
+            val f = env.fn ?: err(n, "return は引数付きの関数 { x | ... } の中でのみ使えます")
+            n.value?.let { results[it] = f.ret }
+            when (val v = n.value) {
+                null -> expect(UNIT, f.ret, n, "return の値")
+                is NodeFunction -> checkFn(v, f.ret, env)
+                else -> assign(infer(v, env), f.ret, v, "return の値")
+            }
+            fresh() // return の式自体は値を持たない
+        }
+        is NodePlus -> arith(n, env, "+")
+        is NodeMinus -> arith(n, env, "-")
+        is NodeTimes -> arith(n, env, "*")
+        is NodeDiv -> arith(n, env, "/")
+        is NodeLt -> ordering(n, env, "<")
+        is NodeGt -> ordering(n, env, ">")
+        is NodeLe -> ordering(n, env, "<=")
+        is NodeGe -> ordering(n, env, ">=")
+        is NodeEq, is NodeNeq -> {
+            infer(n.left, env); infer(n.right, env)
+            BOOL
+        }
+        is NodeCompose -> compose(n, env)
+        is NodeLogic -> logic(n, env)
+        is NodeCopy -> {
+            val s = fresh()
+            val t = copyType(n, s, env)
+            TFun(s, t)
+        }
+        is NodeNestedCopy -> copyType(n.copy, TDyn, env)
+        is NodeTuple -> err(n, "タプル (a, b, ...) は ~ の左辺でのみ使えます")
+        is NodeMember -> member(n, env)
+        is NodeDollar -> dollar(n, env)
+        is NodeDestructure -> destructure(n, env)
+        is NodeRecordType -> recordType(n, env)
+        is NodeTrait -> traitType(n, env)
+        is NodeImpl -> implBlock(n, env)
+        is NodeEnum -> enumType(n, env)
+        is NodeDollarSubject -> {
+            // $x の左辺: self に x があれば self、なければ it（静的に決まらなければ実行時に）
+            val st = infer(n.self, env)
+            when (staticHasMember(st, n.name)) {
+                true -> { subjectChoice[n] = 0; st }
+                false -> { subjectChoice[n] = 1; infer(n.it, env) }
+                null -> { infer(n.it, env); TDyn }
+            }
+        }
+        is NodeMatch -> {
+            val s = fresh()
+            TFun(s, matchType(n, s, env))
+        }
+        is NodePatternDecl -> {
+            val t = infer(n.init, env)
+            checkPattern(n.pattern, t, env, n, inLet = true)
+            t
+        }
+        is NodeNamespace -> namespace(n, env)
+        is NodeUse -> {
+            val idx = program.useTarget[n] ?: err(n, "use の読み込み先が分かりません: ${n.path}")
+            if (checkedFiles.add(idx)) checkBlock(program.files[idx].ast.children, env)
+            UNIT
+        }
+        is NodeClassRef -> {
+            val c = loadClass(n.className, n.pos)
+            TTypeValue(TypeEntity.Java(c, n.paramNodes?.map { typeFromNode(it, env) }))
+        }
+        is NodeTypeExpr -> TDyn
+        else -> rules[n.javaClass]?.invoke(n, this, env) ?: TDyn // 型規則のないノードは Dyn
+    }
+
+    private fun varDecl(n: NodeVarDecl, env: TEnv): Ty {
+        if (n.typeArgs.isNotEmpty()) {
+            // オーバーロード（let f<Int>: …）: 型引数ごとに別の値。名前の値は Dyn
+            val key = n.typeArgs.map { typeFromNode(it, env) }
+            val prev = env.vars[n.name]
+            if (prev != null && !prev.overload) err(n, "オーバーロード変数と通常の変数は同時に宣言できません")
+            val b = prev ?: Binding(Scheme(emptyList(), TDyn), false, overload = true).also { env.vars[n.name] = it }
+            val cand = b.cands.firstOrNull { it.decl === n } ?: OverloadCand(n, key, null).also { b.cands += it }
+            val declared = cand.scheme ?: n.typeAnn?.let { declScheme(n, env) }
+            if (declared != null) {
+                val t = instantiate(declared)
+                checkAssign(n.init, t, env, n.name, Conv.WIDEN)
+                cand.scheme = declared
+            } else {
+                cand.scheme = Scheme(emptyList(), infer(n.init, env))
+            }
+            return TDyn
+        }
+        val ann = n.typeAnn
+        if (ann != null && env.vars[n.name]?.forward == true) env.vars.remove(n.name)
+        if (ann != null) {
+            val s = hoisted.remove(n) ?: declScheme(n, env).also {
+                declare(env, n.name, Binding(it, n.mutable, selfChainOfInit(n.init), n), n)
+            }
+            val envT = TEnv(env, typeParams = env.typeParams + s.params.associateBy { it.name })
+            checkAssign(n.init, s.ty, envT, n.name, Conv.WIDEN)
+            declTypes[n] = s.ty
+            return s.ty
+        }
+        val prev = declName
+        declName = env.prefix + n.name
+        val t0 = try { infer(n.init, env) } finally { declName = prev }
+        // var の初期値が enum のバリアントなら、変数の型は enum（ほかのバリアントも代入できる）
+        val t = if (n.mutable) enumView(t0) ?: t0 else t0
+        if (env.vars[n.name]?.forward == true) env.vars.remove(n.name)
+        declare(env, n.name, Binding(Scheme(emptyList(), t), n.mutable, selfChainOfInit(n.init), n), n)
+        declTypes[n] = t
+        return t
+    }
+
+    private fun recordType(n: NodeRecordType, env: TEnv): Ty {
+        val def = TRecordDef(declName ?: "<anonymous>")
+        def.node = n
+        recordDefs[n] = def
+        // フィールドの型に出てくる A! が、このレコード型の型引数になる
+        val names = LinkedHashSet<String>()
+        for ((_, typeNode) in n.fields) if (typeNode is NodeTypeExpr) names += typeNode.type.typeParamNames()
+        for (nm in names) def.params += param(nm)
+        val fieldEnv = TEnv(env, typeParams = env.typeParams + def.params.associateBy { it.name })
+        for ((name, typeNode) in n.fields) def.fields += name to typeFromNode(typeNode, fieldEnv)
+        fieldImpls(def, n, env)
+        // 本体は、型の名前が宣言されてから検査する（本体から型の名前を使えるように）
+        n.body?.let { pendingBodies += Triple(def, it, env) } ?: checkFieldTraits(def)
+        return TTypeValue(TypeEntity.Record(def))
+    }
+
+    // ---------- trait ----------
+
+    /** [impl<T> x@Int, …]: フィールド x で、trait T のメンバー x を実装する */
+    private fun fieldImpls(def: TRecordDef, n: NodeRecordType, env: TEnv) {
+        if (n.impls.isEmpty()) return
+        val selfTy = TRec(def, def.params.map { TDyn })
+        for ((i, impl) in n.impls.withIndex()) {
+            val (node, name) = impl
+            val tv = prune(infer(node, env))
+            val t = traitOf(tv) ?: err(node, "impl<…> には trait が必要です: ${showTy(tv)}")
+            val b = t.ns.members[name]?.takeIf { name in t.abstracts || name in t.defaults } ?: err(node, "${t.name} に $name はありません")
+            // let x@Int はフィールドの型そのもの、let x@Self -> Int は戻り値の型に合わせる
+            val declared = substSelf(open(b.scheme, t.params, traitArgs(def, t, n.implArgs.getOrElse(i) { emptyList() }, env, node)), t, selfTy)
+            val wanted = when {
+                t.isProperty(name) -> declared
+                b.selfChain == 1 -> (prune(declared) as? TFun)?.r ?: TDyn
+                else -> err(node, "${t.name} の $name は引数を取るので、フィールドでは実装できません")
+            }
+            val actual = def.fields.first { it.first == name }.second
+            if (!unify(actual, wanted)) err(node, "$name: 型が合いません（${t.name} の型: ${showTy(wanted)}、フィールドの型: ${showTy(actual)}）")
+            def.fieldImpls += t to name
+            if (t !in def.traits) def.traits += t
+        }
+        // 既定の実装を、本体と、型の値への $ から見えるようにする
+        val inBody = (n.body as? NodeBlock)?.children.orEmpty().filterIsInstance<NodeImpl>()
+            .flatMap { it.body.children }.filterIsInstance<NodeVarDecl>().filter { it.impl }.map { it.name }.toSet()
+        for (t in def.fieldImpls.map { it.first }.distinct()) if (t !== seqTrait) for (d in t.defaults) {
+            if (d in inBody || d in def.fieldsFor(t) || def.ns.members[d] != null) continue
+            val b = t.ns.members[d] ?: continue
+            def.ns.members[d] = Binding(b.scheme, false, b.selfChain)
+        }
+    }
+
+    /** フィールドの impl だけで実装した trait に、足りないメンバーがないか */
+    private fun checkFieldTraits(def: TRecordDef) {
+        for (t in def.fieldImpls.map { it.first }.distinct()) {
+            if (t in def.blockTraits) continue
+            for (a in t.abstracts.keys) if (a !in def.fieldsFor(t)) err(def.node, "${t.name} の $a が実装されていません")
+        }
+    }
+
+    /** self を最後に受け取るメンバーの型なら、self までの引数の数（obj$m 用）*/
+    private fun selfChainOfTy(t: Ty): Int {
+        var cur = prune(t)
+        var k = 0
+        while (cur is TFun) {
+            k++
+            if (prune(cur.p).let { it is TTrait && it.isSelf }) return k
+            cur = prune(cur.r)
+        }
+        return 0
+    }
+
+    /** 型 rec が trait t を実装するときの型引数（@Box<Int>、impl<Box<Int>>）。省略すると Dyn */
+    private fun traitArgs(rec: TRecordDef, t: TTraitDef, args: List<TypeExpr>, env: TEnv, n: INode): List<Ty> {
+        val old = rec.traitArgs[t]
+        if (args.isEmpty()) return t.params.map { TDyn }.also { if (old == null) rec.traitArgs[t] = it }
+        if (t.params.isEmpty()) err(n, "${t.name} に型引数は付けられません")
+        if (args.size != t.params.size) err(n, "${t.name} の型引数は ${t.params.size} 個です")
+        val envT = TEnv(env, typeParams = env.typeParams + rec.params.associateBy { it.name }) // @Box<A!> の A はレコードの型引数
+        val ts = args.map { resolveType(it, envT) }
+        if (old != null && !ts.indices.all { unify(old[it], ts[it]) })
+            err(n, "${rec.name} は、${t.name} を違う型引数で2回実装しています（${showTy(TTrait(t, old))} と ${showTy(TTrait(t, ts))}）")
+        rec.traitArgs[t] = ts
+        return ts
+    }
+
+    /** trait の本体を検査する環境: T! は trait の型引数を指す */
+    private fun traitEnv(def: TTraitDef, env: TEnv) = TEnv(env,
+        typeParams = env.typeParams + def.params.associateBy { it.name },
+        ownerParams = env.ownerParams + def.params.map { it.name })
+
+    /** 本体の検査が済んだメンバーの型を、trait の型引数について一般化する（使うたびに型引数を決める）*/
+    private fun generalize(def: TTraitDef) {
+        if (def.params.isEmpty()) return
+        for (e in def.ns.members.entries) {
+            val b = e.value
+            if (e.key == "Self" || def.params[0] in b.scheme.params) continue
+            e.setValue(Binding(Scheme(def.params + b.scheme.params, b.scheme.ty), b.mutable, b.selfChain, b.decl, b.forward, b.overload, b.cands))
+        }
+    }
+
+    private fun traitType(n: NodeTrait, env: TEnv): Ty {
+        val def = TTraitDef(declName ?: "<trait>")
+        def.node = n
+        traitDefs[n] = def
+        for (p in n.typeParams) def.params += param(p)
+        def.ns.members["Self"] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Trait(def, def.params))), false)
+        val envT = traitEnv(def, env)
+        // メンバーの型から、この trait 自身を参照できる（let next@Self -> Box<T!>）
+        declName?.let { envT.vars[it.removePrefix(env.prefix)] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Trait(def))), false) }
+        val nsEnv = TEnv(envT, vars = def.ns.members, prefix = def.name + ".")
+        for ((name, te) in n.abstracts) {
+            val t = resolveType(te, nsEnv)
+            def.abstracts[name] = t
+            def.ns.members[name] = Binding(Scheme(def.params, t), false, selfChainOfTy(t))
+        }
+        def.defaults += n.defaultNames
+        (n.body as? NodeBlock)?.children?.filterIsInstance<NodeVarDecl>()?.forEach { def.defaultDecls[it.name] = it }
+        val prev = declName
+        try { checkNsBody(def.ns, n.body, envT, null) } finally { declName = prev }
+        generalize(def)
+        return TTypeValue(TypeEntity.Trait(def))
+    }
+
+    // ---------- enum と match ----------
+
+    private fun enumType(n: NodeEnum, env: TEnv): Ty {
+        val def = TEnumDef(declName ?: "<enum>")
+        def.node = n
+        enumDefs[n] = def
+        // 型引数: let Maybe<T!> の T と、フィールドの型に出てくる A!
+        val names = LinkedHashSet<String>(n.typeParams)
+        for ((_, v) in n.variants) for ((_, tn) in v.fields) if (tn is NodeTypeExpr) names += tn.type.typeParamNames()
+        for (nm in names) def.params += param(nm)
+        val fieldEnv = TEnv(env, typeParams = env.typeParams + def.params.associateBy { it.name })
+        // フィールドの型から、この enum 自身を参照できる（let List<A!>: enum { Cons[head@A!, tail@List<A!>] … }）
+        declName?.let { fieldEnv.vars[it.removePrefix(env.prefix)] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Enum(def))), false) }
+        for ((vname, v) in n.variants) {
+            val rd = TRecordDef(def.name + "." + vname)
+            rd.node = v
+            rd.enumOf = def
+            rd.variantName = vname
+            rd.params += def.params
+            recordDefs[v] = rd
+            for ((fname, tn) in v.fields) rd.fields += fname to typeFromNode(tn, fieldEnv)
+            def.variants[vname] = rd
+            def.ns.members[vname] = if (v.fields.isEmpty())
+                Binding(Scheme(def.params, TRec(rd, def.params)), false) // ただ1つの値
+            else
+                Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Record(rd))), false) // 構築子
+            fieldImpls(rd, v, env)
+            v.body?.let { pendingBodies += Triple(rd, it, env) } ?: checkFieldTraits(rd)
+        }
+        return TTypeValue(TypeEntity.Enum(def))
+    }
+
+    /** 値として使う match を、期待する関数の型で検査する（引数の型をパターンの検査に使う）*/
+    private fun checkMatchFn(n: NodeMatch, expected: Ty, env: TEnv) {
+        val e = prune(expected).let { if (isMaybe(it)) prune(enumView(it)!!.args[0]) else it }
+        if (e is TFun) {
+            val r = matchType(n, e.p, env)
+            assign(r, e.r, n, "match の値")
+            nodeTypes[n] = e
+        } else {
+            val s = fresh()
+            expect(TFun(s, matchType(n, s, env)), e, n)
+        }
+    }
+
+    /** v ~ match { … } の値の型（s は v の型）*/
+    private fun matchType(n: NodeMatch, s: Ty, env: TEnv): Ty {
+        var result: Ty? = null
+        for ((p, body) in n.arms) {
+            val armEnv = TEnv(env)
+            checkPattern(p, s, armEnv, n, inLet = false)
+            val t = infer(body, armEnv)
+            result = result?.let { join(it, t) } ?: t
+        }
+        // enum なら、すべてのバリアントを書くか _ が必要
+        val e = enumView(s)
+        if (e != null && n.arms.none { it.first.irrefutable }) {
+            val vs = n.arms.map { it.first }.filterIsInstance<Pattern.Variant>()
+            val covered = vs.filter { it.subs == null || it.subs.all { x -> x.irrefutable } }.map { it.name }.toSet()
+            val missing = e.def.variants.keys.filter { it !in covered }
+            if (missing.isNotEmpty()) err(n, "match が ${e.def.name} を網羅していません（足りない: ${missing.joinToString()}）")
+        }
+        if (e != null || n.arms.any { it.first.irrefutable } || n.arms.none { it.first is Pattern.Variant }) matchChecked += n
+        return result ?: UNIT
+    }
+
+    /** パターン p を型 t の値に当てるときの検査。受け取る名前を env に宣言する */
+    private fun checkPattern(p: Pattern, t: Ty, env: TEnv, at: INode, inLet: Boolean) {
+        when (p) {
+            Pattern.Wild -> {}
+            is Pattern.Bind -> declare(env, p.name, Binding(Scheme(emptyList(), t), false), at)
+            is Pattern.Lit -> {
+                val lt = when (p.value) {
+                    is Int -> INT
+                    is Double -> DOUBLE
+                    is String -> STRING
+                    is Boolean -> BOOL
+                    is Long -> LONG
+                    is Float -> FLOAT
+                    else -> UNIT
+                }
+                if (enumView(t) != null) err(at, "パターン $p: ${showTy(t)} の値には合いません")
+                if (!unify(lt, t) && !(isNum(lt) && isNum(t))) err(at, "パターン $p: 型が合いません（値: ${showTy(t)}）")
+            }
+            is Pattern.Variant -> {
+                val x = prune(t)
+                // どの enum のパターンか
+                val def: TEnumDef = p.prefix?.let { pre ->
+                    val tv = prune(infer(pre, env))
+                    ((tv as? TTypeValue)?.of as? TypeEntity.Enum)?.def ?: err(pre, "enum ではありません: ${showTy(tv)}")
+                } ?: enumView(x)?.def ?: run {
+                    if (x is TDyn) {
+                        // 分からない: フィールドは Dyn として受け取る
+                        p.subs?.forEach { checkPattern(it, TDyn, env, at, inLet) }
+                        return
+                    }
+                    err(at, "パターン $p: ${showTy(x)} は enum ではありません（Enum.${p.name} のように enum の名前を書いてください）")
+                }
+                val rd = def.variants[p.name] ?: err(at, "${def.name} に ${p.name} はありません" + renamed(def, p.name))
+                patternVariants[p] = rd
+                val args: List<Ty> = when {
+                    x is TDyn -> def.params.map { TDyn }
+                    x is TMeta -> def.params.map { fresh() as Ty }.also { x.ref = TEnum(def, it) }
+                    else -> {
+                        val ev = enumView(x)
+                        if (ev == null || ev.def !== def) err(at, "パターン $p: ${showTy(x)} の値には合いません")
+                        if (inLet && x is TRec && x.def !== rd) err(at, "パターン $p: ${showTy(x)} の値には合いません")
+                        ev.args
+                    }
+                }
+                val subs = p.subs ?: return
+                if (subs.size != rd.fields.size) err(at, "${rd.name} のフィールドは ${rd.fields.size} 個ですが、パターンは ${subs.size} 個です")
+                val r = TRec(rd, args)
+                subs.forEachIndexed { i, sp -> checkPattern(sp, fieldTy(r, i), env, at, inLet) }
+            }
+        }
+    }
+
+    /** Self を t に置き換えた型 */
+    private fun substSelf(t: Ty, from: TTraitDef, to: Ty): Ty = when (val x = prune(t)) {
+        is TTrait -> if (x.def === from && x.isSelf) to else TTrait(x.def, x.args.map { substSelf(it, from, to) }, x.isSelf)
+        is TFun -> TFun(substSelf(x.p, from, to), substSelf(x.r, from, to))
+        is TCon -> TCon(x.name, x.args.map { substSelf(it, from, to) })
+        is TRec -> TRec(x.def, x.args.map { substSelf(it, from, to) })
+        is TEnum -> TEnum(x.def, x.args.map { substSelf(it, from, to) })
+        else -> x
+    }
+
+    /** 型の本体の中の @Trait { impl let … } */
+    private fun implBlock(n: NodeImpl, env: TEnv): Ty {
+        val tv = prune(infer(n.trait, env))
+        val def = traitOf(tv) ?: err(n.trait, "@ の後には trait が必要です: ${showTy(tv)}")
+        val rec = (env.find("Self")?.let { prune(instantiate(it.scheme)) } as? TTypeValue)?.of as? TypeEntity.Record
+            ?: err(n, "@${def.name} { … } は型の本体の中でのみ使えます")
+        val selfTy = TRec(rec.def, rec.def.params.map { TDyn })
+        val members = def.abstracts.keys + def.defaults
+        val byField = rec.def.fieldsFor(def)
+        rec.def.blockTraits += def
+        val args = traitArgs(rec.def, def, n.args, env, n.trait)
+        // 既定の実装（この本体で impl しないもの）を先に見えるようにする。impl の本体から self$opt のように呼べるように
+        val implemented = n.body.children.filterIsInstance<NodeVarDecl>().filter { it.impl }.map { it.name }.toSet()
+        if (def !== seqTrait) for (d in def.defaults) { // Seq の既定の実装は $ で引いたときに探す
+            if (d in implemented || d in byField || env.vars[d] != null) continue
+            val b = def.ns.members[d] ?: continue
+            env.vars[d] = Binding(b.scheme, false, b.selfChain) // 既定の実装（実行時に写される。名前で引く）
+        }
+        if (def !in rec.def.traits) rec.def.traits += def
+        for (c in n.body.children) {
+            if (c is NodeVarDecl) {
+                if (c.impl && c.name !in members) err(c, "${def.name} に ${c.name} はありません")
+                if (c.impl && c.name in byField) err(c, "${def.name} の ${c.name} は、フィールドで実装済みです")
+                if (!c.impl && c.name in members) err(c, "${c.name} は ${def.name} のメンバーなので impl を付けてください")
+            }
+            val declared = (c as? NodeVarDecl)?.takeIf { it.impl && it.typeAnn == null && it.typeArgs.isEmpty() }
+                ?.let { d -> def.ns.members[d.name]?.let { d to open(it.scheme, def.params, args) } }
+            if (declared != null) {
+                // trait の型（Self をこの型にしたもの）を文脈にして検査する
+                val (d, t) = declared
+                d.matchAsFunction()
+                val expected = substSelf(t, def, selfTy)
+                checkAssign(d.init, expected, env, d.name)
+                // 外から見た型は、レコードの型引数について一般化する（Cell<Int> の $get が Int になるように）
+                val outer = substSelf(t, def, TRec(rec.def, rec.def.params))
+                declare(env, d.name, Binding(Scheme(rec.def.params, outer), false, selfChainOfInit(d.init), d), d)
+                rec.def.implDecls[d.name] = d
+                nodeTypes[d] = expected
+            } else {
+                infer(c, env)
+                if (c is NodeVarDecl && c.impl) {
+                    rec.def.implDecls[c.name] = c
+                    if (c.typeAnn != null && c.typeArgs.isEmpty()) checkImplType(c, def, args, rec.def, env)
+                }
+            }
+        }
+        for (a in def.abstracts.keys) if (a !in byField && env.vars[a] == null) err(n, "${def.name} の $a が実装されていません")
+        return UNIT
+    }
+
+    /** 型を書いた impl let（impl let get@Self -> Int: …）の型が、trait のメンバーの型に合うか */
+    private fun checkImplType(d: NodeVarDecl, def: TTraitDef, args: List<Ty>, rec: TRecordDef, env: TEnv) {
+        val s = def.ns.members[d.name]?.scheme ?: return
+        val t = subst(s.ty, def.params.zip(args).toMap()) // メンバー自身の型引数は、決まった型では実装できないので残す
+        val actual = instantiate((env.vars[d.name] ?: return).scheme)
+        val shown = showTy(substSelf(t, def, TCon("Self"))) to d.typeAnn.toString()
+        if (!conforms(actual, substSelf(t, def, TRec(rec, rec.params.map { TDyn })), d))
+            err(d, "${d.name}: 型が合いません（${def.name} の型: ${shown.first}、impl の型: ${shown.second}）")
+    }
+
+    /**
+     * 型 a の値を、型 w の値としてそのまま使えるか（変換や Maybe への箱詰めはしない）。
+     * 関数の引数は逆向き、戻り値は同じ向きに調べる（Shape を返すメンバーを、Circle を返す関数で実装できる）
+     */
+    private fun conforms(a0: Ty, w0: Ty, n: INode): Boolean {
+        val a = prune(a0)
+        val w = prune(w0)
+        if (a is TFun && w is TFun) return conforms(w.p, a.p, n) && conforms(a.r, w.r, n)
+        if (isMaybe(w) && a !is TDyn && a !is TMeta && !isMaybe(a)) return false
+        return try { assign(a, w, n); true } catch (_: CakeError) { false }
+    }
+
+    private fun namespace(n: NodeNamespace, env: TEnv): Ty {
+        val existing = env.vars[n.name]
+        val (ns, self) = when (val t = existing?.let { prune(instantiate(it.scheme)) }) {
+            null -> {
+                val ns = NsInfo(env.prefix + n.name)
+                env.vars[n.name] = Binding(Scheme(emptyList(), TNs(ns)), false)
+                ns to null
+            }
+            is TNs -> t.ns to null
+            is TTypeValue -> {
+                (t.of as? TypeEntity.Trait)?.let { e -> // 型引数のある trait への追加: T! は trait の型引数
+                    checkNsBody(e.def.ns, n.body, traitEnv(e.def, env), null)
+                    generalize(e.def)
+                    return TNs(e.def.ns)
+                }
+                nsOfValue(t)!! to t
+            }
+            else -> err(n, "namespace ${n.name}: 同じ名前の変数が既にあります")
+        }
+        checkNsBody(ns, n.body, env, self)
+        return TNs(ns)
+    }
+
+    // ---------- ユーザーのノード用の道具（rules から使う）----------
+
+    /** #(a, b, c) の型: 要素の型をそろえた Seq */
+    fun seqLiteral(items: List<INode>, env: TEnv): Ty {
+        val e: Ty = fresh()
+        for (it in items) expect(infer(it, env), e, it, "Seq の要素")
+        return seq(e)
+    }
+
+    /** xs#i の型 */
+    fun index(target: INode, idx: INode, env: TEnv): Ty {
+        val t = prune(infer(target, env))
+        expect(infer(idx, env), INT, idx, "添字")
+        if (t is TDyn) return TDyn
+        val e = fresh()
+        expect(t, seq(e), target, "# の左辺")
+        return e
+    }
+
+    // ---------- Java の型 ----------
+
+    private fun boxedOf(c: Class<*>): Class<*> = if (c.isPrimitive) c.kotlin.javaObjectType else c
+
+    // ---------- Java の呼び出しの静的な解決 ----------
+    //
+    // 実行時の CakeNativeMethod と同じ規則（JavaArgs）で、引数の数と静的な型から1つに決まるものを解決する。
+    // 引数の静的な型が分からない（Dyn など）ときは、実行時に選ぶ。
+
+    /** 値の静的な型に対応する Java のクラス（分からなければ null） */
+    private fun classOfStatic(t: Ty): Class<*>? = when (val x = prune(t)) {
+        is TCon -> when (x.name) {
+            "Seq" -> ISeq::class.java
+            "Unit" -> Unit::class.java
+            else -> BUILTIN_CLASS[x.name]
+        }
+        is TJava -> x.clazz
+        is TFun -> CakeFunction::class.java
+        is TRec -> CakeRecord::class.java
+        else -> null
+    }
+
+    /** $ のレシーバの Java のクラス（namespace のメンバーやフィールドは呼び出し側で先に見る）*/
+    private fun javaReceiverClass(t: Ty): Class<*>? = when (val x = prune(t)) {
+        is TJava -> x.clazz
+        is TCon -> if (x.name == "Seq") null else classOfStatic(x)
+        else -> null
+    }
+
+    private fun sameParams(m: Executable, ps: List<Ty>): Boolean =
+        m.parameterCount == ps.size && ps.indices.all { boxedOf(m.parameterTypes[it]) == javaClassOfTy(ps[it]) }
+
+    /** 変換のいちばん少ない段階で当てはまるもののうち、最も具体的なもの。1つに決まらなければ null */
+    private fun <T : Executable> pick(ms: List<T>, args: List<Class<*>>): T? {
+        for (level in JavaArgs.levels) {
+            val fit = ms.filter { m -> m.parameterCount == args.size && args.indices.all { JavaArgs.accepts(m.parameterTypes[it], args[it], level) } }
+            if (fit.isEmpty()) continue
+            return fit.filter { a -> fit.all { b -> a === b || JavaArgs.moreSpecific(a.parameterTypes, b.parameterTypes) } }
+                .let { best -> best.singleOrNull() ?: best.firstOrNull { !java.lang.reflect.Modifier.isAbstract(it.modifiers) } }
+        }
+        return null
+    }
+
+    /**
+     * target が、同じ名前のメソッドが2つ以上ある Java のメソッドなら、そのクラス
+     * （1つだけなら javaRefs で扱う。namespace のメンバーやフィールドは対象外）
+     */
+    private fun javaMember(target: INode, env: TEnv): Class<*>? {
+        val (left, name, targs) = when (target) {
+            is NodeDollar -> Triple(target.target ?: return null, target.name, target.typeArgNodes)
+            is NodeMember -> Triple(target.target, target.name, target.typeArgNodes)
+            else -> return null
+        }
+        val t = prune(inferTarget(left, env))
+        inferred[left] = t // 続けて target を推論するときに使う
+        if (targs != null) return null
+        val c = if (target is NodeDollar) {
+            if (nsOfInstance(t)?.members?.containsKey(name) == true || runtimeNsHas(t, name)) return null
+            javaReceiverClass(t) ?: return null
+        } else {
+            val tv = t as? TTypeValue ?: return null
+            if (nsOfValue(tv)?.members?.containsKey(name) == true) return null
+            val c = when (val e = tv.of) {
+                is TypeEntity.Java -> e.clazz
+                is TypeEntity.Builtin -> BUILTIN_CLASS[e.name] ?: return null
+                else -> return null
+            }
+            if (!immutableRef(left, env) || runtimeNsHas(javaTy(c), name)) return null
+            if (try { Modifier.isStatic(c.getField(name).modifiers) } catch (_: NoSuchFieldException) { false }) return null
+            c
+        }
+        return c.takeIf { it.methods.count { m -> m.name == name && !m.isBridge } > 1 }
+    }
+
+    /** (args…) ~ T.m / (args…) ~ obj$m。引数の数が合うメソッドがなければ null（1つずつ渡す規則にまかせる）*/
+    private fun javaCallSite(n: NodeCall, target: INode, c: Class<*>, env: TEnv): Ty? {
+        val name = if (target is NodeDollar) target.name else (target as NodeMember).name
+        val all = c.methods.filter { it.name == name && !it.isBridge }
+        val k = n.args.size
+        val statics = all.filter { Modifier.isStatic(it.modifiers) && maxOf(1, it.parameterCount) == k }
+        val instances = all.filter { !Modifier.isStatic(it.modifiers) && it.parameterCount == (if (target is NodeDollar) k else k - 1) }
+        if (instances.isEmpty() && (target is NodeDollar || statics.isEmpty())) return null
+
+        val classes = n.args.map { a ->
+            if (a is NodeFunction) { checkFn(a, TFun(TDyn, TDyn), env); CakeFunction::class.java } else classOfStatic(infer(a, env))
+        }
+        nodeTypes[target] = TDyn
+        if (target is NodeDollar) inferred.remove(target.target) else inferred.remove((target as NodeMember).target)
+        val known = classes.filterNotNull()
+        if (known.size < classes.size) return TDyn // 実行時に選ぶ
+        fun call(m: Method, receiver: INode?, args: List<INode>): Ty {
+            val jc = JavaCall(JavaArgs.accessible(m, c), receiver, args, javaTy(m.returnType))
+            javaCalls[n] = jc
+            return jc.resultType
+        }
+        if (target is NodeDollar) return pick(instances, known)?.let { call(it, target.target, n.args) } ?: TDyn
+        // 引数なしの static は unit を1つ渡して呼ぶ
+        if (k == 1 && known[0] == Unit::class.java) statics.firstOrNull { it.parameterCount == 0 }?.let { return call(it, null, n.args) }
+        pick(statics, known)?.let { return call(it, null, n.args) }
+        if (c.isAssignableFrom(known.last())) pick(instances, known.dropLast(1))?.let { return call(it, n.args.last(), n.args.dropLast(1)) }
+        return TDyn
+    }
+
+    /** コンストラクタ: let で束縛した `クラス`<型> か、その場の `クラス`<型> */
+    private fun constructorCall(target: INode, args: List<INode>, env: TEnv): JavaCall? {
+        if (target !is NodeVar && target !is NodeClassRef) return null
+        if (!immutableRef(target, env)) return null
+        val tv = prune(nodeTypes[target] ?: return null) as? TTypeValue ?: return null
+        val java = tv.of as? TypeEntity.Java ?: return null
+        val ps = java.ctorParams ?: return null
+        if (args.size != maxOf(1, ps.size) || !Modifier.isPublic(java.clazz.modifiers)) return null
+        val ctor = java.clazz.constructors.firstOrNull { sameParams(it, ps) } ?: return null
+        return JavaCall(ctor, null, args, javaTy(java.clazz))
+    }
+
+    /** (args…) ~ T（<型> なし）: 引数の数と静的な型から、コンストラクタを1つ選ぶ */
+    private fun constructorSite(n: NodeCall, target: INode, c: Class<*>, env: TEnv): Ty {
+        val all = JavaConstructors.of(c)
+        if (all.isEmpty()) err(n, "${c.simpleName} は、呼び出して値を作れない型です")
+        if (n.target !== target) return applyArgs(infer(n.target, env), n.args, env, n) // (b) ~ ((a) ~ T)
+        val classes = n.args.map { a ->
+            if (a is NodeFunction) { checkFn(a, TFun(TDyn, TDyn), env); CakeFunction::class.java } else classOfStatic(infer(a, env))
+        }
+        val k = n.args.size
+        val more = all.any { it.parameterCount > k } // 続きを待つ関数になるかもしれない
+        val known = classes.filterNotNull()
+        if (known.size < k) return if (more) TDyn else javaTy(c)
+        val ctor = (if (k == 1 && known[0] == Unit::class.java) all.firstOrNull { it.parameterCount == 0 } else null) ?: pick(all, known)
+        if (ctor == null) {
+            if (more || all.any { it.parameterCount == k }) return TDyn // 実行時に選ぶ
+            err(n, "${c.simpleName} に、引数が $k 個のコンストラクタはありません")
+        }
+        val ty = javaTy(c)
+        if (immutableRef(target, env) && Modifier.isPublic(c.modifiers)) javaCalls[n] = JavaCall(ctor, null, n.args, ty)
+        return ty
+    }
+
+    // ---------- 関数を受け取る Seq の関数 ----------
+
+    /** 渡す関数の引数の型（要素の型から）と、戻り値が Bool か。index は、その関数が何番目の引数か */
+    private class Callback(val name: String, val index: Int, val bool: Boolean, val params: (Ty) -> List<Ty>)
+
+    private val callbacks: Map<String, Callback> = buildList {
+        for (nm in listOf("map", "flatMap", "each", "sortBy", "sortByDesc", "groupBy", "countBy")) add(Callback(nm, 0, false) { listOf(it) })
+        for (nm in listOf("filter", "count", "any", "all", "find")) add(Callback(nm, 0, true) { listOf(it) })
+        add(Callback("mapIndexed", 0, false) { listOf(INT, it) })
+        add(Callback("reduce", 0, false) { listOf(TDyn, it) })
+        add(Callback("fold", 1, false) { listOf(TDyn, it) })
+    }.associateBy { it.name }
+
+    /** target が xs$map か Seq.map のような組み込みの関数なら、(関数の位置, 規則, 要素の型) */
+    private fun seqCallback(target: INode, args: List<INode>, env: TEnv): Triple<Int, Callback, Ty>? {
+        val (left, name) = when (target) {
+            is NodeDollar -> (target.target ?: return null) to target.name
+            is NodeMember -> target.target to target.name
+            else -> return null
+        }
+        val cb = callbacks[name] ?: return null
+        if (cb.index >= args.size || builtinNs["Seq"]?.members?.containsKey(name) == true) return null
+        val t = nodeTypes[left]?.let { prune(it) } ?: return null
+        return when {
+            target is NodeMember -> if ((t as? TTypeValue)?.of.let { it is TypeEntity.Builtin && it.name == "Seq" }) Triple(cb.index, cb, TDyn) else null
+            t is TRec && (t.def.fields.any { it.first == name } || name in t.def.ns.members) -> null // 自分で実装した map など
+            seqElem(t) != null -> Triple(cb.index, cb, seqElem(t)!!)
+            else -> null
+        }
+    }
+
+    private fun checkCallback(a: INode, cb: Callback, elem: Ty, env: TEnv, call: NodeCall) {
+        val ps = cb.params(elem)
+        checkArity(a, ps.size, cb.name, call)
+        val what = "${cb.name} に渡す関数"
+        when {
+            a is NodeFunction -> checkFn(a, fn(*(ps + (if (cb.bool) BOOL else fresh())).toTypedArray()), env)
+            a is NodeMatch && ps.size == 1 -> checkMatchFn(a, TFun(ps[0], if (cb.bool) BOOL else fresh()), env)
+            else -> {
+                var t = prune(infer(a, env))
+                for (i in ps.indices) t = prune((t as? TFun ?: return).r)
+                if (cb.bool && t is TFun) err(a, "${what}は、引数 ${ps.size} 個で Bool を返す必要があります（実際の値: ${showTy(t)}）")
+            }
+        }
+    }
+
+    /** その場に書いた { x, y | … } の引数が、渡される値の数より多くないか（多いと、呼ばれずに関数のまま残る）*/
+    private fun checkArity(a: INode, given: Int, name: String, call: NodeCall) {
+        if (a !is NodeFunction || a.arity <= given) return
+        val hint = if (name == "map" && a.arity == 2) "番号も受け取るなら mapIndexed { i, x | … }、" else ""
+        err(if (a.pos != null) a else call, "$name が渡す値は $given 個ですが、関数の引数が ${a.arity} 個あります（${hint}関数を返すなら { x | { y | … } } と書いてください）")
+    }
+
+    // ---------- レコードのコピー ----------
+
+    /** 静的に型が決まったコピー（コンパイル版は、レコードのクラスを直接 new する）*/
+    val copyDefs = IdentityHashMap<NodeCopy, TRecordDef>()
+
+    /** s ~ [x: v, …] の型。フィールドの名前と値の型を検査する */
+    private fun copyType(n: NodeCopy, s0: Ty, env: TEnv): Ty {
+        var s = prune(s0)
+        val type = n.type?.let { tn ->
+            val tv = prune(infer(tn, env))
+            if (tv is TDyn) null
+            else (tv as? TTypeValue)?.let { entityTy(it.of) } ?: err(tn, "型ではありません: ${showTy(tv)}")
+        }
+        if (type is TRec) {
+            when {
+                s is TRec && s.def !== type.def -> err(n, "${type.def.name} の値が必要です（実際: ${showTy(s)}）")
+                s is TRec -> {}
+                s is TDyn || s is TTrait || (s is TEnum && type.def.enumOf === s.def) -> s = type // 実行時に調べる
+                s is TMeta -> { val f = freshRec(type.def); s.ref = f; s = f }
+                else -> err(n, "${type.def.name} の値が必要です（実際: ${showTy(s)}）")
+            }
+        } else if (type != null) assign(s, type, n)
+        if (s !is TRec) {
+            if (s is TCon || s is TJava || s is TFun) err(n, "[フィールド: 値] でコピーできるのはレコードだけです（実際: ${showTy(s)}）")
+            n.fields.forEach { infer(it.second, env) }
+            if (s is TMeta) s.ref = TDyn
+            return if (s is TTrait || s is TEnum) s else TDyn
+        }
+        // 型引数は、置き換えないフィールドからは元のもの、置き換えるフィールドからは新しい値の型で決まる
+        val out = freshRec(s.def)
+        val changed = n.fields.map { (name, v) ->
+            s.def.fields.indexOfFirst { it.first == name }.also { if (it < 0) err(v, "${s.def.name} に $name はありません") }
+        }
+        for (i in s.def.fields.indices) if (i !in changed) unify(fieldTy(s, i), fieldTy(out, i))
+        n.fields.forEachIndexed { j, (name, v) ->
+            val to = fieldTy(out, changed[j])
+            if (v is NodeNestedCopy) assign(copyType(v.copy, fieldTy(s, changed[j]), env).also { nodeTypes[v] = it }, to, v, name, Conv.WIDEN)
+            else checkAssign(v, to, env, name, Conv.WIDEN)
+        }
+        out.args.forEachIndexed { i, a -> if (prune(a) is TMeta) unify(a, s.args[i]) }
+        copyDefs[n] = s.def
+        return out
+    }
+
+    private fun immutableRef(n: INode, env: TEnv): Boolean = when (n) {
+        is NodeVar -> env.find(n.name)?.mutable == false
+        is NodeClassRef -> true
+        else -> false
+    }
+
+    private fun javaClassOfTy(t: Ty): Class<*> = when (val x = prune(t)) {
+        is TCon -> when (x.name) {
+            "Seq" -> ISeq::class.java
+            else -> BUILTIN_CLASS[x.name] ?: Any::class.java
+        }
+        is TJava -> boxedOf(x.clazz)
+        else -> Any::class.java
+    }
+
+    private fun javaTy(c: Class<*>): Ty = when (boxedOf(c)) {
+        Integer::class.java -> INT
+        java.lang.Double::class.java -> DOUBLE
+        java.lang.Boolean::class.java -> BOOL
+        String::class.java -> STRING
+        java.lang.Long::class.java -> LONG
+        java.lang.Float::class.java -> FLOAT
+        java.lang.Short::class.java -> SHORT
+        java.lang.Byte::class.java -> BYTE
+        java.lang.Character::class.java -> CHAR
+        Void::class.java -> UNIT
+        CakeSeq::class.java, ISeq::class.java -> seq(TDyn)
+        Any::class.java -> TDyn
+        else -> if (c == Void.TYPE) UNIT else TJava(c)
+    }
+}

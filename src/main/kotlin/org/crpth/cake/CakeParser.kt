@@ -2,6 +2,7 @@ package org.crpth.cake
 
 import org.crpth.cake.compile.NodeTypeExpr
 import org.crpth.cake.compile.TypeExpr
+import org.crpth.cake.compile.typeParamNames
 import org.crpth.cake.func.CakeArgument
 import org.crpth.cake.node.*
 import java.io.InputStream
@@ -241,9 +242,19 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         if (name in keywords) fail("'$name' は変数名にできません")
         skipWs()
 
-        val targs = typeArgs() ?: emptyList()
+        val targsAt = pos
+        var targs = typeArgs() ?: emptyList()
         skipWs()
         val ann = annotation()
+        // let f<T!>@T! -> T! … <T!> は型引数の宣言（書かなくても同じ）。
+        // 注釈に出てこない <Int!> は、いちばん外側の Int へのオーバーロード
+        val declared = targs.map { t -> (t as? NodeVar)?.takeIf { it.findRoot && it.typeArgs == null }?.name }
+        val used = ann?.typeParamNames().orEmpty()
+        if (declared.any { it != null && it in used }) {
+            if (null in declared) { pos = targsAt; fail("型引数の宣言（T!）と、オーバーロードの型は一緒に書けません") }
+            declared.firstOrNull { it !in used }?.let { pos = targsAt; fail("型引数 $it! が、@ の後の型で使われていません") }
+            targs = emptyList()
+        }
 
         if (peek() != ':') {
             if (inTrait && ann != null && !mutable && targs.isEmpty()) return NodeAbstractMember(name, ann)
@@ -255,9 +266,14 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         locals.lastOrNull()?.add(name)
         val init = expr()
         if (init is NodeEnum) init.selfName = name
-        // let Maybe<T!>: enum { … } … <T!> は enum の型引数（オーバーロードではない）
-        if (init is NodeEnum && targs.isNotEmpty() && targs.all { it is NodeVar && it.findRoot && it.typeArgs == null }) {
-            return NodeVarDecl(name, mutable, emptyList(), init.withTypeParams(targs.map { (it as NodeVar).name }), ann)
+        // let Maybe<T!>: enum { … }、let Box<T!>: trait { … } … <T!> は enum や trait の型引数（オーバーロードではない）
+        if (targs.isNotEmpty() && targs.all { it is NodeVar && it.findRoot && it.typeArgs == null }) {
+            val ps = targs.map { (it as NodeVar).name }
+            if (init is NodeEnum) return NodeVarDecl(name, mutable, emptyList(), init.withTypeParams(ps), ann)
+            if (init is NodeTrait) {
+                if (ps.toSet().size != ps.size) { pos = targsAt; fail("型引数の名前が重複しています") }
+                return NodeVarDecl(name, mutable, emptyList(), init.withTypeParams(ps), ann)
+            }
         }
         return NodeVarDecl(name, mutable, targs, init, ann)
     }
@@ -453,11 +469,20 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         return NodeTrait(abstracts, NodeBlock(defaults))
     }
 
+    /** @ や impl<…> の trait: 名前 ('.' 名前)* と、その型引数（Box<Int> の Int。実行時には使わない）*/
+    private fun traitRef(): Pair<INode, List<TypeExpr>> {
+        val at = pos
+        val t = typeAtom() as? TypeExpr.Name ?: run { pos = at; fail("trait の名前が必要です") }
+        var node: INode = NodeVar.of(t.path[0] + if (t.isParam) "!" else "", null).also { it.pos = locate(at) }
+        for (seg in t.path.drop(1)) node = NodeMember(node, seg).also { it.pos = locate(at) }
+        return node to t.args
+    }
+
     /** @Trait { impl let … } */
     private fun implBlock(): INode {
         pos++ // '@'
         skipWs()
-        val trait = typeRef()
+        val (trait, args) = traitRef()
         skipWs()
         if (peek() != '{') fail("@${"trait"} の後には '{' が必要です")
         val savedTrait = inTrait
@@ -465,7 +490,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         inTrait = false
         inImpl = true
         val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
-        return NodeImpl(trait, body)
+        return NodeImpl(trait, body, args)
     }
 
     /** lookahead が true なら、名前の並びでなければ（{ (n - 1) ~ f } など）エラーにせず null を返す */
@@ -1056,6 +1081,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         depth++ // 角括弧の中は改行を許可
         val fields = mutableListOf<Pair<String, INode>>()
         val impls = mutableListOf<Pair<INode, String>>()
+        val implArgs = mutableListOf<List<TypeExpr>>()
         while (true) {
             skipWs()
             var name = identifier() ?: fail("フィールド名が必要です")
@@ -1065,13 +1091,14 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                 if (peek() != '<') fail("impl の後には <trait> が必要です（例: impl<T> x@Int）")
                 pos++
                 skipAllWs()
-                val trait = typeRef()
+                val (trait, args) = traitRef()
                 skipAllWs()
                 if (peek() != '>') fail("'>' が必要です")
                 pos++
                 skipWs()
                 name = identifier() ?: fail("フィールド名が必要です")
                 impls += trait to name
+                implArgs += args
             }
             if (name in keywords) fail("'$name' はフィールド名にできません")
             if (fields.any { it.first == name }) fail("フィールド名が重複しています: $name")
@@ -1093,7 +1120,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             fieldCtx += fields.map { it.first }.toSet() to locals.size
             try { namespaceBody() } finally { fieldCtx.removeAt(fieldCtx.size - 1) }
         } else null
-        return NodeRecordType(fields, body, impls)
+        return NodeRecordType(fields, body, impls, implArgs)
     }
 
     // ---- 型 ----

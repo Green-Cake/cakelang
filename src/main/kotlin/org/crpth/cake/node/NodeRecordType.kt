@@ -2,17 +2,20 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeField
 import org.crpth.cake.CakeRuntime
+import org.crpth.cake.compile.TypeExpr
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeTypeObject
 
 /**
  * [name@型, impl<Trait> name@型] { 本体 }
  *   impls … trait のメンバーを実装するフィールド: (trait を指す式, フィールド名)
+ *   implArgs … impls の trait に付けた型引数（impl<Box<Int>> の Int）。型検査だけが使う
  */
 class NodeRecordType(
     val fields: List<Pair<String, INode>>,
     val body: INode? = null,
     val impls: List<Pair<INode, String>> = emptyList(),
+    val implArgs: List<List<TypeExpr>> = emptyList(),
 ) : INode {
 
     override fun eval(runtime: CakeRuntime): Any {

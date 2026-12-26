@@ -1,0 +1,8 @@
+date,city,item,price,qty
+2026-01-03,Tokyo,apple,120,3
+2026-01-03,Osaka,"banana, ripe",80,10
+2026-01-04,Tokyo,cherry,450,1
+2026-01-05,Chiba,apple,115,6
+
+2026-01-05,Osaka,"say ""hi""",99.5,2
+2026-01-06,Tokyo,banana,85,4

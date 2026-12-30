@@ -10,18 +10,19 @@ class CakeNamespace(
     self: Any? = null   // 型に付く namespace では、その型
 ) {
     val fullName: String get() = fullNameOf()
-    val scope = Scope(parent)
+    val scope = Scope(parent).also { if (parent.fixed != null) it.fixNames() }
     var validate: ((Set<String>) -> Unit)? = null
     /** 継承した型の namespace なら、親の型のもの（ここにないメンバーを探す）*/
     var parentNs: CakeNamespace? = null
     private val pending = ArrayDeque<INode>()
     private var initializing = false
+    @Volatile private var ready = true
 
     init {
         if (self != null) scope.declare("Self", Variable(false, CakeRuntime.typeOf(self), self))
     }
 
-    fun add(body: INode) { pending.addLast(body) }
+    fun add(body: INode) { ready = false; pending.addLast(body) }
 
     // なければ null
     fun find(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any? {
@@ -35,6 +36,10 @@ class CakeNamespace(
         tryGet(r, member, typeArgs) ?: throw RuntimeException("$fullName に '$member' はありません")
 
     private fun initialize(r: CakeRuntime) {
+        if (!ready) synchronized(r) { initializeNow(r) } // ほかのスレッドが初期化していれば、終わるのを待つ
+    }
+
+    private fun initializeNow(r: CakeRuntime) {
         if (initializing || pending.isEmpty()) return // 初期化中の自己参照では再入しない
         initializing = true
         scope.prefix = "$fullName."
@@ -46,6 +51,7 @@ class CakeNamespace(
         } finally {
             r.scope = saved
             initializing = false
+            ready = pending.isEmpty()
         }
     }
 

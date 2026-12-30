@@ -8,7 +8,7 @@ class NodeClassRef(val className: String, val paramNodes: List<INode>?) : INode 
     override fun eval(runtime: CakeRuntime): Any {
 
         val clazz = try {
-            Class.forName(className) as Class<Any>
+            Class.forName(className, false, CakeRuntime::class.java.classLoader) as Class<Any>
         } catch (_: ClassNotFoundException) {
             throw RuntimeException("クラスが見つかりません: $className")
         }

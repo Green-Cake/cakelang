@@ -8,7 +8,13 @@ internal object NativeLibrary {
 
     private fun Any.int(): Int = (this as? Number)?.toInt() ?: throw RuntimeException("Int が必要です: $this")
 
-    fun install(rt: CakeRuntime) {
+    /** withSeq が false なら String だけ（Seq の namespace は、ランタイムの間で共有する）*/
+    fun install(rt: CakeRuntime, withSeq: Boolean = true) {
+        if (withSeq) installSeq(rt)
+        installString(rt)
+    }
+
+    private fun installSeq(rt: CakeRuntime) {
         val seq = CakeSeq.Type.namespace(rt).scope
         fun put(name: String, f: CakeFunction) = seq.declare(name, Variable(false, CakeRuntime.typeOf(f), f))
 
@@ -22,8 +28,9 @@ internal object NativeLibrary {
 
         // { b | x ~ b$add … } ~ Seq.build … Builder に足していって Seq を作る
         put("build", func { f -> CakeBuilder(Unit).also { (f as CakeFunction).run(it) }.build() })
+    }
 
-        // ---- String ----
+    private fun installString(rt: CakeRuntime) {
         val str = rt.classNamespace(String::class.java).scope
         fun sm(name: String, arity: Int, body: (List<Any>) -> Any) {
             val f = SelfMethod(arity, body)

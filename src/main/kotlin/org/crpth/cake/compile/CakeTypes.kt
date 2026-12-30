@@ -83,7 +83,7 @@ fun TypeExpr.erase(r: CakeRuntime): CakeType = when (this) {
     }
     is TypeExpr.JClass -> CakeRuntime.wrapperOf(
         try {
-            Class.forName(className)
+            Class.forName(className, false, CakeRuntime::class.java.classLoader)
         } catch (e: ClassNotFoundException) {
             throw RuntimeException("クラスが見つかりません: $className")
         }

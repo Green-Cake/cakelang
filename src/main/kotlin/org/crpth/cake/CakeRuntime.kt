@@ -21,7 +21,9 @@ import kotlin.random.Random
 
 class CakeRuntime(
     var baseDir: File = File("."),   // 相対パスの use の基準
-    withPrelude: Boolean = true
+    withPrelude: Boolean = true,
+    /** すでに動いているランタイムと並べて使う（CakeSession）。Seq と Maybe は、作り直さずに同じものを使う */
+    private val guest: Boolean = false,
 ) {
 
     companion object {
@@ -77,8 +79,21 @@ class CakeRuntime(
     var isLoadingPrelude = false
         private set
 
-    var scope = Scope()
-    val rootScope = scope   // グローバルスコープ。Class ごとの namespace の親
+    val rootScope = Scope()   // グローバルスコープ。Class ごとの namespace の親
+
+    // 今のスコープはスレッドごとに持つ（Java のスレッドから Cake の関数が呼ばれても、混ざらないように）
+    private val mainThread = Thread.currentThread()
+    private var mainScope = rootScope
+    private val otherScope = ThreadLocal<Scope>()
+    var scope: Scope
+        get() = if (Thread.currentThread() === mainThread) mainScope else otherScope.get() ?: rootScope
+        set(s) { if (Thread.currentThread() === mainThread) mainScope = s else otherScope.set(s) }
+
+    /** out と outln の書き先。null なら標準出力 */
+    var output: ((String) -> Unit)? = null
+    private fun write(s: String) { output?.invoke(s) ?: print(s) }
+    private fun writeLine(s: String) { output?.invoke(s + "\n") ?: println(s) }
+
     private val classNamespaces = HashMap<Class<*>, CakeNamespace>()
 
     /** 配列と a..b の範囲では、Seq の関数が使える（arr$map など）*/
@@ -93,10 +108,10 @@ class CakeRuntime(
     val out: CakeFunction = func { arg ->
 
         if(arg == Unit) {
-            println()
+            writeLine("")
         }
 
-        print(arg)
+        write(arg.toString())
         out
     }
 
@@ -110,7 +125,7 @@ class CakeRuntime(
 
         //
 
-        CakeSeq.Type = org.crpth.cake.type.SeqTrait(this, this.scope)
+        if (!guest) CakeSeq.Type = org.crpth.cake.type.SeqTrait(this, this.scope)
 
         val types = mapOf(
             AnyType to "_",
@@ -136,7 +151,7 @@ class CakeRuntime(
         define("out", out)
 
         define("outln", func { arg ->
-            if(arg == Unit) println() else println(arg)
+            writeLine(if (arg == Unit) "" else arg.toString())
         })
 
         define("if", func { whenTrue ->
@@ -212,7 +227,7 @@ class CakeRuntime(
 
         })
 
-        define("in", func { readln() })
+        define("in", func { if (output != null) throw RuntimeException("ここでは in（キーボードからの入力）は使えません") else readln() })
 
         // 数として読めれば Maybe.Value、読めなければ Maybe.Null
         define("tryInt", func {
@@ -411,8 +426,9 @@ class CakeRuntime(
             }
         })
 
-        NativeLibrary.install(this) // Seq / String の namespace の、Kotlin で書いたメンバー
-        org.crpth.cake.type.BuiltinMaybe.install(this) // 組み込みの enum Maybe
+        NativeLibrary.install(this, !guest) // Seq / String の namespace の、Kotlin で書いたメンバー
+        if (guest) scope.declare(BuiltinMaybe.NAME, BuiltinMaybe.variable()) else BuiltinMaybe.install(this) // 組み込みの enum Maybe
+        if (guest) markLibraryLoaded(nativeCakeFilePathName("list.cake")) // namespace Seq { … } は、元のランタイムが読み込んである
 
         if (withPrelude) loadPrelude()
 

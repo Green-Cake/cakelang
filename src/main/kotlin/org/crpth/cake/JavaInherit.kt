@@ -104,7 +104,7 @@ object JavaInherit {
     }
 
     private fun classOf(t: TypeExpr?): Class<*>? = when (t) {
-        is TypeExpr.JClass -> try { Class.forName(t.className) } catch (_: ClassNotFoundException) { null }
+        is TypeExpr.JClass -> try { Class.forName(t.className, false, CakeRuntime::class.java.classLoader) } catch (_: ClassNotFoundException) { null }
         is TypeExpr.Name -> if (t.isParam || t.path.size != 1) null else if (t.path[0] == "String") String::class.java else ST.ofName(t.path[0])?.clazz
         else -> null
     }

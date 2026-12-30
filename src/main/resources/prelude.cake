@@ -58,6 +58,15 @@ namespace IO {
         unit
     }
 
+    // ファイル全体を 1 つの文字列として読み書きする（UTF-8）
+    let readText: { path | (path ~ File)$toPath ~ java.nio.file.Files.readString }
+    let writeText: { path, text |
+        let w: path ~ PrintWriter
+        (text ~ str) ~ w$print<String>
+        w$close
+        unit
+    }
+
     // CSV を読む: ファイルのパス、行の Stream、行の Seq のどれか
     let readCsv<String>: { path | path ~ readLines ~ DataFrame.of }
     let readCsv<java.util.stream.Stream>: { lines | lines ~ collect ~ DataFrame.of }

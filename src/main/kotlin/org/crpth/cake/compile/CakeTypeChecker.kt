@@ -805,7 +805,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     }
 
     private fun loadClass(name: String, pos: SourcePos?): Class<*> = try {
-        Class.forName(name)
+        Class.forName(name, false, CakeRuntime::class.java.classLoader)
     } catch (e: ClassNotFoundException) {
         errAt(pos, "クラスが見つかりません: $name")
     }

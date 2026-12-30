@@ -11,8 +11,17 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
 
     private val vars = mutableMapOf<String, IVariable>()
 
+    /** 宣言し直せない名前。null なら、どの名前も宣言し直せない（ふつうのプログラム）*/
+    var fixed: Set<String>? = null
+        private set
+
+    /** 今ある名前のほかは、宣言し直せるようにする（CakeSession のファイル直下）*/
+    fun fixNames() { fixed = vars.keys.toSet() }
+
+    private fun replaceable(name: String) = fixed?.let { name !in it } == true
+
     fun declare(name: String, v: Variable) {
-        if (vars.containsKey(name)) throw RuntimeException("変数が既に宣言されています: $name")
+        if (vars.containsKey(name) && !replaceable(name)) throw RuntimeException("変数が既に宣言されています: $name")
         vars[name] = v
     }
 
@@ -22,10 +31,13 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
             null -> {
                 vars[name] = VariableOverloaded(mutableMapOf(typeArgs to value))
             }
-            is Variable -> throw RuntimeException("オーバーロード変数と通常の変数は同時に宣言できません")
+            is Variable -> {
+                if (!replaceable(name)) throw RuntimeException("オーバーロード変数と通常の変数は同時に宣言できません")
+                vars[name] = VariableOverloaded(mutableMapOf(typeArgs to value))
+            }
             is VariableOverloaded -> {
 
-                if(typeArgs in v.values)
+                if(typeArgs in v.values && !replaceable(name))
                     throw RuntimeException("$name<${typeArgs.joinToString { it.label }}> は既に宣言されています")
 
                 v.values[typeArgs] = value

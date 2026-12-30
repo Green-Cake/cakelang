@@ -71,8 +71,10 @@ object BuiltinMaybe {
         val e = node.evalAt0(runtime) as CakeEnum
         e.name = NAME
         current = e
-        runtime.scope.declare(NAME, Variable(false, CakeRuntime.typeOf(e), e))
+        runtime.scope.declare(NAME, variable())
     }
+
+    fun variable() = Variable(false, CakeRuntime.typeOf(current), current)
 
     private fun NodeEnum.evalAt0(runtime: CakeRuntime): Any = eval(runtime)
 }

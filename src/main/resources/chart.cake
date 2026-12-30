@@ -407,7 +407,7 @@ let ChartKind: enum {
     Pie
 }
 
-let Series: [name@String, values@Seq]          // values は Double? の列（値のない所は Null）
+let Series: [name@String, values@Seq<Double?>]          // values は Double? の列（値のない所は Null）
 let Points: [name@String, xs@Seq, ys@Seq]      // 散布図の点
 let Pt: [x@Double, y@Double, low@Double]       // 折れ線・面の点（low は面の下端）
 
@@ -420,7 +420,7 @@ let Look: [
 let defaultLook: (Maybe.Null, Maybe.Null, false, false, false, Maybe.Null, Maybe.Null, Maybe.Null) ~ Look
 
 // グラフのデータ（種類によって使うものが違う）
-let ChartData: [categories@Seq, series@Seq, points@Seq, values@Seq]
+let ChartData: [categories@Seq<String>, series@Seq<Series>, points@Seq<Points>, values@Seq<Double>]
 
 let ChartImage: [kind@_, impl<IImage> style@Style, look@Look, data@ChartData] {
 
@@ -950,10 +950,10 @@ let ChartImage: [kind@_, impl<IImage> style@Style, look@Look, data@ChartData] {
 // 行が多ければ途中を省いて「… n 行 …」と書く。heat(列名) で、その列の数の大きさを背景の濃さで表す。
 
 // 表の設定（decimals の Null は列ごとに値に合わせる）
-let TableLook: [maxRows@Int, decimals@Int?, heat@Seq, footer@Bool]
+let TableLook: [maxRows@Int, decimals@Int?, heat@Seq<String>, footer@Bool]
 let defaultTable: (30, Maybe.Null, seq, true) ~ TableLook
 
-let TableImage: [titles@Seq, rows@Seq, impl<IImage> style@Style, look@TableLook] {
+let TableImage: [titles@Seq<String>, rows@Seq<Seq>, impl<IImage> style@Style, look@TableLook] {
 
     @IImage {
         impl let withStyle: { st, self | self ~ [style: st] }
@@ -1136,7 +1136,7 @@ namespace Chart {
     }
 
     // 表（列名と行）
-    let table: { titles, rows | (titles ~ collect, (rows ~ collect)$map { r | r ~ collect } ~ collect, defaultStyle, defaultTable) ~ TableImage }
+    let table: { titles, rows | ((titles ~ collect)$map { t | t ~ str } ~ collect, (rows ~ collect)$map { r | r ~ collect } ~ collect, defaultStyle, defaultTable) ~ TableImage }
 
     // ---------- Seq から作る ----------
 

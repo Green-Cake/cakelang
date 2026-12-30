@@ -29,7 +29,8 @@ b3 ~ outln
 (0 ~ b2$prepend) ~ outln
 (b3 ~ b2$concat) ~ outln
 (6 ~ (b3 ~ b2$concat)) ~ outln
-("a" + b0 + "b") ~ outln
+let mixed@Seq: b0          // 要素の型を決めない
+("a" + mixed + "b") ~ outln
 ((1, 9) ~ b2$set) ~ outln
 (1 ~ b2$removeAt) ~ outln
 b2$reverse ~ outln

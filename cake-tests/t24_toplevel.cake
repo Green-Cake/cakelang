@@ -19,7 +19,7 @@ namespace Counter {
 }
 unit ~ Counter.bump
 (unit ~ Counter.bump) ~ outln
-var closures: #(0, 0) ~ collect
+var closures@Seq: #(0, 0) ~ collect
 (1, 3) ~ irange ~ for { i | closures: closures + { i * 10 } }
 ((2, closures) ~ drop! ~ map { f | unit ~ f }) ~ outln
 let typed@Int: 41

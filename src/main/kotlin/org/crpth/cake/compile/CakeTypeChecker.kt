@@ -363,9 +363,11 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** 組み込みの trait Seq の定義（型としては TCon("Seq")）*/
     private val seqTrait: TTraitDef by lazy {
         TTraitDef(SeqTrait.NAME).also { d ->
-            val it = fn(TTrait(d, emptyList(), isSelf = true), UNIT, TEnum(maybeDef, listOf(TDyn)))
+            val e = param("T") // @Seq<Int> の Int
+            d.params += e
+            val it = fn(TTrait(d, listOf(e), isSelf = true), UNIT, TEnum(maybeDef, listOf(e)))
             d.abstracts["iterator"] = it
-            d.ns.members["iterator"] = Binding(Scheme(emptyList(), it), false, 1)
+            d.ns.members["iterator"] = Binding(Scheme(listOf(e), it), false, 1)
         }
     }
 
@@ -387,8 +389,134 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun seqElem(t0: Ty): Ty? = when (val t = prune(t0)) {
         is TCon -> if (t.name == "Seq") t.args[0] else null
         is TJava -> if (isSeqLike(t.clazz)) elemOf(t) else null
-        is TRec -> if (isSeqRec(t)) TDyn else null
+        is TRec -> if (isSeqRec(t)) traitView(t, seqTrait).args[0] else null
         else -> null
+    }
+
+    // ---------- Seq の要素の型 ----------
+
+    /** Seq の要素の型にする: enum のバリアントは、その enum として扱う。関数や型そのものは区別しない */
+    private fun elemTy(t: Ty): Ty = when (val x = prune(t)) {
+        is TFun, is TTypeValue, is TNs -> TDyn
+        else -> enumView(x) ?: x
+    }
+
+    /** どの値にも当てはまる要素の型（#(1, 2) なら Int）。1つに決まらなければ Dyn（#(1, "a")）*/
+    private fun common(ts: List<Ty>): Ty = ts.map { elemTy(it) }.reduceOrNull { a, b -> common(a, b) } ?: TDyn
+
+    private fun common(a0: Ty, b0: Ty): Ty {
+        val a = prune(a0)
+        val b = prune(b0)
+        fun all(x: List<Ty>, y: List<Ty>) = x.indices.map { common(x[it], y[it]) }
+        return when {
+            a === b -> a
+            a is TMeta -> { unify(a, b); prune(b) } // Maybe.Null の中身など、まだ決まっていない型
+            b is TMeta -> { unify(b, a); prune(a) }
+            a is TCon && b is TCon && a.name == b.name && a.args.size == b.args.size -> if (a.args.isEmpty()) a else TCon(a.name, all(a.args, b.args))
+            a is TEnum && b is TEnum && a.def === b.def -> if (a.args.isEmpty()) a else TEnum(a.def, all(a.args, b.args))
+            a is TTrait && b is TTrait && a.def === b.def -> if (a.args.isEmpty()) a else TTrait(a.def, all(a.args, b.args))
+            a is TRec && b is TRec -> a.def.ancestors().firstOrNull { b.def.isA(it) }?.let { d -> // いちばん近い共通の親
+                val x = upcast(a, d)
+                if (x.args.isEmpty()) x else TRec(d, all(x.args, upcast(b, d).args))
+            } ?: TDyn
+            a is TJava && b is TJava && a.clazz == b.clazz -> a
+            a is TParam && b is TParam && a.id == b.id -> a
+            else -> TDyn
+        }
+    }
+
+    /** 要素の型が e の Seq に、actual の値を入れてよいか。実行時に Maybe に包む場所ではないので、T? に T は入れられない */
+    private fun assignElem(actual: Ty, e: Ty, n: INode?, what: String) {
+        val a = prune(actual)
+        if (isMaybe(e) && a !is TDyn && a !is TMeta && !isMaybe(a))
+            err(n, "$what: 型が合いません（期待: ${showTy(e)}、実際: ${showTy(a)}）")
+        assign(a, e, n, what)
+    }
+
+    private fun fitsElem(actual: Ty, e: Ty, n: INode?): Boolean = try { assignElem(actual, e, n, "要素"); true } catch (_: CakeError) { false }
+
+    /** namespace Seq に、プログラムが自分で書いたメンバーか（組み込みのものより優先する）*/
+    private fun ownSeqMember(name: String) = builtinNs["Seq"]?.members?.containsKey(name) == true
+
+    /** xs$m（m は SeqOps の関数か iterator）の型。e は要素の型、self は xs の型 */
+    private fun seqMemberTy(name: String, e: Ty, self: Ty): Ty = when (name) {
+        "size" -> INT
+        "isEmpty" -> BOOL
+        "first", "last", "min", "max" -> maybe(e)
+        "mean" -> maybe(DOUBLE)
+        "sum" -> if (isCon(prune(e), "Int")) INT else TDyn // 空の Seq<Double> の合計は Int の 0
+        "reverse", "distinct", "sort", "sortDesc" -> seq(e)
+        "iterator" -> fn(TDyn, maybe(e))
+        "get" -> fn(INT, maybe(e))
+        "contains" -> fn(TDyn, BOOL)
+        "indexOf" -> fn(TDyn, INT)
+        "take", "takeLast", "drop", "dropLast", "removeAt" -> fn(INT, seq(e))
+        "append", "prepend" -> fn(e, seq(e))
+        "concat" -> fn(seq(e), seq(e))
+        "set" -> fn(INT, e, seq(e))
+        "chunked" -> fn(INT, seq(seq(e)))
+        "zip" -> fn(seq(TDyn), seq(seq(TDyn)))
+        "join" -> fn(TDyn, STRING)
+        "fold" -> TDyn
+        else -> if (name in callbacks) fn(TDyn, callbackResult(name, e, TDyn, self)) else TDyn
+    }
+
+    /** 関数を受け取る Seq の関数の値の型。r は渡した関数の戻り値の型 */
+    private fun callbackResult(name: String, e: Ty, r: Ty, self: Ty): Ty = when (name) {
+        "map", "mapIndexed" -> seq(elemTy(r))
+        "flatMap" -> seq(seqElem(r) ?: TDyn)
+        "filter", "sortBy", "sortByDesc" -> seq(e)
+        "each" -> self
+        "count" -> INT
+        "any", "all" -> BOOL
+        "find" -> maybe(e)
+        "reduce" -> maybe(TDyn)
+        "groupBy", "countBy" -> seq(seq(TDyn)) // [キー, 値] の Seq
+        else -> TDyn // fold は、途中で型が変わりうる
+    }
+
+    /** 文字列の、Kotlin で書いた関数（NativeLibrary）の型 */
+    private fun stringMemberTy(name: String): Ty? = when (name) {
+        "chars" -> seq(STRING)
+        "splitBy" -> fn(TDyn, seq(STRING))
+        "padStart", "padEnd" -> fn(INT, STRING)
+        "replaceAll" -> fn(TDyn, TDyn, STRING)
+        else -> null
+    }
+
+    /** (1, 2) ~ seq、xs ~ collect など、要素の型を引数から決める組み込みの関数 */
+    private fun seqBuiltin(target: INode, args: List<INode>, env: TEnv, n: NodeCall): Ty? {
+        if (target !is NodeVar || !isBuiltin(target, target.name, env)) return null
+        val size = args.size
+        return when (target.name) {
+            "seq" -> seq(common(args.map { a -> if (a is NodeFunction) { checkFn(a, TDyn, env); TDyn } else infer(a, env) }))
+            "collect" -> if (size != 1 || args[0] is NodeFunction) null else infer(args[0], env).let { seq(seqElem(it) ?: elemOf(it)) }
+            "take", "takeLast", "drop", "dropLast", "append" -> {
+                if (size != 2) return null
+                val t = infer(args[1], env)
+                val e = seqElem(t) ?: fresh().also { assign(t, seq(it), args[1], "2番目の引数") }
+                when {
+                    target.name != "append" -> assign(infer(args[0], env), INT, args[0], "1番目の引数")
+                    args[0] is NodeFunction -> checkFn(args[0] as NodeFunction, e, env)
+                    else -> assignElem(infer(args[0], env), e, args[0], "1番目の引数")
+                }
+                seq(e)
+            }
+            "mapIndexed" -> {
+                if (size != 2) return null
+                val e = elemOf(infer(args[1], env).let { t -> seqElem(t)?.let { seq(it) } ?: t })
+                seq(elemTy(checkCallback(args[0], callbacks["mapIndexed"]!!, e, env, n)))
+            }
+            "produce" -> {
+                val f = args.singleOrNull() as? NodeFunction ?: return null
+                if (f.block.children.any(CakeLinker::returnsOut)) return null // return unit で終わるもの
+                val r = fresh()
+                checkFn(f, TFun(INT, r), env)
+                val e = enumView(r)?.takeIf { it.def === maybeDef }?.args?.get(0) ?: r // Maybe.Value なら中身を並べる
+                seq(prune(e).let { if (it is TMeta || isCon(it, "Unit")) TDyn else elemTy(it) })
+            }
+            else -> return null
+        }.also { nodeTypes[target] = TDyn }
     }
 
     /** xs$m（m は SeqOps の関数）。コンパイル版は SeqOps のメソッドを直接呼ぶ */
@@ -396,13 +524,6 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     private fun maybe(t: Ty): Ty = TEnum(maybeDef, listOf(t))
 
-    /** ないかもしれない値を返す Seq の関数の、戻り値の型（それ以外は Dyn）*/
-    private fun seqResult(name: String, elem: Ty): Ty = when (name) {
-        "first", "last", "get", "find", "min", "max" -> maybe(elem)
-        "mean" -> maybe(DOUBLE)
-        "reduce" -> maybe(TDyn)
-        else -> TDyn
-    }
 
     /** Maybe か、そのバリアントの型か */
     private fun isMaybe(t: Ty): Boolean = enumView(t)?.def === maybeDef
@@ -470,7 +591,15 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             }
             if (a is TRec) err(n, "${what.ifEmpty { "値" }}: ${a.def.name} は ${e.def.name} を実装していません")
         }
-        if (isCon(e, "Seq") && isSeqRec(actual)) { dynify(e); return }
+        // Seq は変更できないので、要素の型が合えばよい（Seq<Circle> を Seq<Shape> の場所に渡せる）
+        if (isCon(e, "Seq")) {
+            val a = prune(actual)
+            val ae = if (isCon(a, "Seq") || isSeqRec(a)) seqElem(a) else null
+            if (ae != null) {
+                if (fitsElem(ae, (e as TCon).args[0], n)) return
+                err(n, (if (what.isEmpty()) "" else "$what: ") + "型が合いません（期待: ${showTy(e)}、実際: ${showTy(a)}" + (if (a is TRec) " は ${showTy(seq(ae))}" else "") + "）")
+            }
+        }
         // Maybe<T> の場所に T の値: 実行時に Maybe.Value に包む
         if (isMaybe(e)) {
             val a = prune(actual)
@@ -1237,16 +1366,18 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (args.size == 2 && (isBuiltin(target, "for", env) || isBuiltin(target, "map", env) || isBuiltin(target, "filter", env))) {
             val name = (target as NodeVar).name
             val coll = infer(args[1], env)
-            val e = elemOf(coll)
+            val e = seqElem(coll) ?: elemOf(coll)
             val r = fresh()
             checkArity(args[0], 1, name, n)
             checkAssign(args[0], TFun(e, if (name == "map") r else TDyn), env, "$name のブロック")
             return when (name) {
                 "for" -> UNIT
-                "map" -> if (seqElem(coll) != null) seq(r) else TDyn
+                "map" -> if (seqElem(coll) != null) seq(elemTy(r)) else TDyn
                 else -> seqElem(coll)?.let { seq(it) } ?: TDyn
             }
         }
+
+        seqBuiltin(target, args, env, n)?.let { return it }
 
         val calleeTy = prune(infer(target, env))
         // コンストラクタと Java のメソッドは、実行時に数を変換する
@@ -1259,12 +1390,15 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         ((calleeTy as? TTypeValue)?.of as? TypeEntity.Java)?.takeIf { it.ctorParams == null }?.let { return constructorSite(n, target, it.clazz, env) }
         // xs$map { x | … } など、関数を受け取る Seq の関数
         seqCallback(target, args, env)?.let { (i, cb, elem) ->
-            args.forEachIndexed { j, a -> if (j == i) checkCallback(a, cb, elem, env, n) else infer(a, env) }
-            return if (args.size == i + 1 && target is NodeDollar && target in seqMembers) seqResult(cb.name, elem) else TDyn
+            var result: Ty = TDyn
+            args.forEachIndexed { j, a -> if (j == i) result = checkCallback(a, cb, elem, env, n) else infer(a, env) }
+            return if (args.size == i + 1 && target is NodeDollar) callbackResult(cb.name, elem, result, nodeTypes[target.target!!]!!) else TDyn
         }
         var ft: Ty = calleeTy
         val ps = ArrayList<Ty>()
+        val elems = HashSet<Int>() // Seq の要素になる引数
         for (a in args) {
+            if (isCon(prune(ft), "Seq") || (target is NodeDollar && target in seqMembers)) elems += ps.size
             val (p, r) = asFun(ft, n)
             ps += p
             ft = r
@@ -1273,7 +1407,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         args.forEachIndexed { i, a ->
             if (a !is NodeFunction) {
                 val t = infer(a, env)
-                assign(t, ps[i], a, "${i + 1}番目の引数", conv)
+                if (i in elems) assignElem(t, ps[i], a, "${i + 1}番目の引数") else assign(t, ps[i], a, "${i + 1}番目の引数", conv)
             }
         }
         // 関数リテラルは、決まった型を文脈にして検査する
@@ -1312,11 +1446,11 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (op == "+") {
             if (isSeqRec(a) || isSeqRec(b)) return seq(TDyn)
             if (isCon(b, "Seq") && !isCon(a, "Seq")) { // 値 + Seq は先頭に追加
-                expect(a, (b as TCon).args[0], n.left, "追加する値")
+                assignElem(a, (b as TCon).args[0], n.left, "追加する値")
                 return b
             }
             if (isCon(a, "Seq")) {
-                if (isCon(b, "Seq")) expect(b, a, n.right, "連結する Seq") else expect(b, (a as TCon).args[0], n.right, "追記する値")
+                if (isCon(b, "Seq")) assign(b, a, n.right, "連結する Seq") else assignElem(b, (a as TCon).args[0], n.right, "追記する値")
                 return a
             }
             if (isCon(a, "String")) return STRING
@@ -1514,11 +1648,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             if (t is TTrait && b.selfChain >= 1) traitCalls[n] = TraitCall(t.def, n.name, b.selfChain)
             return applySelf(b, t, n)
         }
-        if (seqElem(t) != null && t !is TRec && n.typeArgNodes == null && n.name in SeqOps.table) {
-            seqMembers[n] = n.name
-            val r = seqResult(n.name, seqElem(t)!!)
-            return if (r is TDyn || SeqOps.table[n.name]!!.arity == 1) r else TFun(TDyn, r)
+        if (n.typeArgNodes == null && !ownSeqMember(n.name)) seqElem(t)?.let { e ->
+            if (n.name in SeqOps.table) {
+                if (t !is TRec) seqMembers[n] = n.name
+                return seqMemberTy(n.name, e, t)
+            }
+            if (n.name == "iterator") return seqMemberTy(n.name, e, t)
         }
+        if (isCon(t, "String") && n.typeArgNodes == null) stringMemberTy(n.name)?.let { return it }
         if (isSeqRec(t) && seqHas(n.name)) return TDyn
         if (runtimeNsHas(t, n.name) || isCon(t, "Seq")) return TDyn // prelude などの namespace のメンバー
         // 引数なしの Java のメソッド（"abc"$length など）は、$ の時点で呼ばれる
@@ -1674,11 +1811,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         }
         is NodeQuestion -> question(n, env)
         is NodeGetter -> {
-            val a = infer(n.left, env)
-            infer(n.right, env)
-            if (isCon(a, "Seq")) TDyn else TDyn // 範囲外は例外、Map なら値。要素の型は使わない
+            val a = prune(infer(n.left, env))
+            val i = infer(n.right, env)
+            val e = seqElem(a)
+            if (e != null) assign(i, INT, n.right, "# の番号")
+            // 範囲外は例外。Java の配列は null（unit になる）を含むので、型を決めない
+            if (e != null && !(a is TJava && a.clazz.isArray)) e else TDyn
         }
-        is NodeSeq -> { n.items.forEach { infer(it, env) }; seq(TDyn) }
+        is NodeSeq -> seq(common(n.items.map { infer(it, env) }))
         is NodeMod -> arith(n, env, "%")
         is NodeVarDecl -> varDecl(n, env)
         is NodeAssign -> {
@@ -2502,7 +2642,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             else -> return null
         }
         val cb = callbacks[name] ?: return null
-        if (cb.index >= args.size || builtinNs["Seq"]?.members?.containsKey(name) == true) return null
+        if (cb.index >= args.size || ownSeqMember(name)) return null
         val t = nodeTypes[left]?.let { prune(it) } ?: return null
         return when {
             target is NodeMember -> if ((t as? TTypeValue)?.of.let { it is TypeEntity.Builtin && it.name == "Seq" }) Triple(cb.index, cb, TDyn) else null
@@ -2512,19 +2652,23 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         }
     }
 
-    private fun checkCallback(a: INode, cb: Callback, elem: Ty, env: TEnv, call: NodeCall) {
+    /** 値は、渡した関数の戻り値の型 */
+    private fun checkCallback(a: INode, cb: Callback, elem: Ty, env: TEnv, call: NodeCall): Ty {
         val ps = cb.params(elem)
         checkArity(a, ps.size, cb.name, call)
         val what = "${cb.name} に渡す関数"
+        val r = if (cb.bool) BOOL else fresh()
         when {
-            a is NodeFunction -> checkFn(a, fn(*(ps + (if (cb.bool) BOOL else fresh())).toTypedArray()), env)
-            a is NodeMatch && ps.size == 1 -> checkMatchFn(a, TFun(ps[0], if (cb.bool) BOOL else fresh()), env)
+            a is NodeFunction -> checkFn(a, fn(*(ps + r).toTypedArray()), env)
+            a is NodeMatch && ps.size == 1 -> checkMatchFn(a, TFun(ps[0], r), env)
             else -> {
                 var t = prune(infer(a, env))
-                for (i in ps.indices) t = prune((t as? TFun ?: return).r)
+                for (i in ps.indices) t = prune((t as? TFun ?: return TDyn).r)
                 if (cb.bool && t is TFun) err(a, "${what}は、引数 ${ps.size} 個で Bool を返す必要があります（実際の値: ${showTy(t)}）")
+                return if (t is TMeta || t is TParam) TDyn else t // 型引数のある関数の戻り値は、引数で変わる
             }
         }
+        return r
     }
 
     /** その場に書いた { x, y | … } の引数が、渡される値の数より多くないか（多いと、呼ばれずに関数のまま残る）*/

@@ -3,7 +3,7 @@ use `chart`
 
 // 表。titles は列名の Seq、rows は行（セルの Seq）の Seq。
 // メソッドは df$name で呼ぶ。新しい表を返すもの（where、sortBy など）は元の表を変えない。
-let DataFrame: [titles@Seq, rows@Seq] {
+let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
 
     // ---------- 作る ----------
 
@@ -17,7 +17,7 @@ let DataFrame: [titles@Seq, rows@Seq] {
     }
 
     // 列名と行から作る
-    let fromRows: { titles, rows | (titles ~ collect, rows ~ collect) ~ Self }
+    let fromRows: { titles, rows | ((titles ~ collect)$map { t | t ~ str } ~ collect, rows ~ collect) ~ Self }
 
     // CSV の 1 行をセルに分ける。"…" の中のカンマは区切りにしない（"" は " 1つ）
     let parseLine: { line |

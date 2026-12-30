@@ -12,7 +12,7 @@ use javax.swing.text.StyleConstants
 // 画面の部分に共通のもの
 let Pane: trait {
     let caption@Self -> String
-    let tools@Self -> Seq                    // 帯に並べるボタン
+    let tools@Self -> Seq<Component>                    // 帯に並べるボタン
     let body@Self -> Component
 
     // 上に名前とボタン、下に中身
@@ -24,7 +24,7 @@ let Pane: trait {
 
 // ---------- ソース ----------
 
-let Editor: [area@JTextArea, actions@Seq] {
+let Editor: [area@JTextArea, actions@Seq<Component>] {
     @Pane {
         impl let caption: { self | "ソース" }
         impl let tools: { self | $actions }

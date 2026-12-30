@@ -2,15 +2,30 @@ package org.crpth.cake
 
 import org.crpth.cake.type.CakeTypeObject
 
-open class CakeObject(open val typeGetter: ()-> CakeTypeObject, open val values: List<Any>) {
+/**
+ * レコードの値。ふつうは CakeRecord を継承した生成クラスの値だが、
+ * Java のクラスを継承した型（let P: [a@Int] <- javax.swing.JPanel[]）では、その Java のクラスのサブクラスになる
+ */
+interface CakeObject {
+    val type: CakeTypeObject
 
-    constructor(type: CakeTypeObject, values: List<Any>): this({ type }, values)
+    /** i 番目のフィールド（type.fields の順。継承したフィールドも含む）*/
+    fun cakeField(i: Int): Any
+}
 
-    val type get() = typeGetter()
+/** フィールドの値（読み取り専用のビュー）*/
+val CakeObject.values: List<Any>
+    get() = object : AbstractList<Any>() {
+        override val size: Int get() = type.fields.size
+        override fun get(index: Int): Any = cakeField(index)
+    }
 
-    override fun toString() =
-        if (type.fields.isEmpty() && type.enumOf != null) type.name ?: "" // enum のフィールドのないバリアント
-        else (type.name ?: "") + type.fields.indices.joinToString(", ", "(", ")") {
-            "${type.fields[it].name}=${values[it]}"
-        }
+fun CakeObject.describe(): String =
+    if (type.fields.isEmpty() && type.enumOf != null) type.name ?: "" // enum のフィールドのないバリアント
+    else (type.name ?: "") + type.fields.indices.joinToString(", ", "(", ")") { "${type.fields[it].name}=${cakeField(it)}" }
+
+/** 定義のノードを持たない型の値 */
+class PlainObject(override val type: CakeTypeObject, private val fieldValues: List<Any>) : CakeObject {
+    override fun cakeField(i: Int): Any = fieldValues[i]
+    override fun toString() = describe()
 }

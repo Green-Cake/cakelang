@@ -35,8 +35,8 @@ object BuiltinMaybe {
     init {
         // レコードを作るときは、生成したクラスではなく Kotlin のクラスを使う（実行時にクラスを作らない）
         synchronized(RecordClasses) {
-            RecordClasses.preset[valueNode.fields] = { t, vs -> MaybeValue(t, vs[0]) }
-            RecordClasses.preset[nullNode.fields] = { t, _ -> MaybeNull(t) }
+            RecordClasses.preset[valueNode.fields] = { t, vs, _, _ -> MaybeValue(t, vs[0]) }
+            RecordClasses.preset[nullNode.fields] = { t, _, _, _ -> MaybeNull(t) }
         }
     }
 
@@ -81,9 +81,9 @@ object BuiltinMaybe {
 sealed interface CakeMaybe
 
 class MaybeValue(type: CakeTypeObject, @JvmField val f0: Any) : CakeRecord(type), CakeMaybe {
-    override fun get(i: Int): Any = if (i == 0) f0 else throw outOfRange(i)
+    override fun cakeField(i: Int): Any = if (i == 0) f0 else throw outOfRange(i)
 }
 
 class MaybeNull(type: CakeTypeObject) : CakeRecord(type), CakeMaybe {
-    override fun get(i: Int): Any = throw outOfRange(i)
+    override fun cakeField(i: Int): Any = throw outOfRange(i)
 }

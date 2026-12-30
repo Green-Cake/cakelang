@@ -2,6 +2,7 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeField
 import org.crpth.cake.CakeRuntime
+import org.crpth.cake.JavaInherit
 import org.crpth.cake.compile.TypeExpr
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeTypeObject
@@ -16,18 +17,96 @@ class NodeRecordType(
     val body: INode? = null,
     val impls: List<Pair<INode, String>> = emptyList(),
     val implArgs: List<List<TypeExpr>> = emptyList(),
+    /** <- U[式, …] */
+    val parent: ParentRef? = null,
 ) : INode {
 
     override fun eval(runtime: CakeRuntime): Any {
-        val type = CakeTypeObject(fields.map { (name, typeNode) ->
+        val own = fields.map { (name, typeNode) ->
             val t = typeNode.evalAt(runtime)
             CakeField(name, t as? CakeType
                 ?: throw RuntimeException("フィールド '$name' の型指定が型ではありません: $t"))
-        }, runtime.scope, this)
+        }
+        val type = if (parent == null) CakeTypeObject(own, runtime.scope, this) else inherit(own, parent, runtime)
         type.runtime = runtime
-        if (body != null) type.namespace(runtime).add(body)
-        if (impls.isNotEmpty()) type.namespace(runtime).add(NodeFieldImpls(impls).also { it.pos = pos }) // 本体のあとに
+        val ns = type.namespace(runtime)
+        val written = body == null || body is NodeBlock // コンパイル済みなら、型検査が済んでいる
+        if (written && parent != null) ns.add(NodeInheritPrepare(type))
+        if (body != null) ns.add(body)
+        if (impls.isNotEmpty()) ns.add(NodeFieldImpls(impls).also { it.pos = pos }) // 本体のあとに
+        if (written && (parent != null || (body as? NodeBlock)?.children.orEmpty().any { it is NodeImpl })) ns.add(NodeInheritCheck(type).also { it.pos = pos })
         return type
     }
 
+    private fun inherit(own: List<CakeField>, p: ParentRef, runtime: CakeRuntime): CakeTypeObject {
+        val t = p.type.evalAt(runtime)
+        val java = JavaInherit.classOfType(t)
+        val type = when {
+            java != null -> {
+                JavaInherit.extendError(java)?.let { throw RuntimeException(it) }
+                CakeTypeObject(own, runtime.scope, this, own.size, null, java)
+            }
+            t is CakeTypeObject && t.enumOf == null -> {
+                if (p.args.size != t.ownCount) throw RuntimeException("${t.label} のフィールドは ${t.ownCount} 個ですが、引数が ${p.args.size} 個あります")
+                for (f in own) sharedFieldError(f.name, t.label, t.fields.indexOfFirst { it.name == f.name }, p.args)?.let { throw RuntimeException(it) }
+                for (f in own) t.fields.firstOrNull { it.name == f.name }?.let { g ->
+                    if (g.type.label != f.type.label && g.type.clazz != Any::class.java)
+                        throw RuntimeException("フィールド ${f.name} の型が、親の ${t.label} と違います（${t.label}: ${g.type.label}、実際: ${f.type.label}）")
+                }
+                CakeTypeObject(own + t.fields.filter { f -> own.none { it.name == f.name } }, runtime.scope, this, own.size, t)
+            }
+            else -> throw RuntimeException("<- の後には、レコード型か Java のクラスが必要です: $t")
+        }
+        if (!p.compiled) type.superArgs = p.fn.evalAt(runtime)
+        return type
+    }
+
+}
+
+/**
+ * <- U[式, …]
+ *   fn … 自分のフィールドの値を順に受け取り、args を計算して SuperArgs にする関数
+ *   compiled … fn はコンパイル済みのコードが作って、あとから渡す
+ */
+class ParentRef(val type: INode, val typeArgs: List<TypeExpr>, val args: List<INode>, val fn: NodeFunction, val compiled: Boolean = false) {
+    fun compiled() = ParentRef(type, typeArgs, args, fn, true)
+}
+
+/** 自分のフィールド name が、親の index 番目のフィールド（なければ -1）と同じ名前のときの検査 */
+fun sharedFieldError(name: String, parent: String, index: Int, args: List<INode>): String? = when {
+    index < 0 -> null
+    index >= args.size -> "フィールド $name は、$parent が継承したフィールドと名前が重複しています"
+    (args[index] as? NodeVar)?.takeIf { it.typeArgs == null }?.name != name ->
+        "フィールド $name は親の $parent と同じ1つのフィールドになるので、$parent の $name には $name をそのまま渡してください"
+    else -> null
+}
+
+/** 本体の前に: 上書きする関数に、親のメンバーの型の Maybe を写す */
+private class NodeInheritPrepare(private val type: CakeTypeObject) : INode {
+    override fun eval(runtime: CakeRuntime): Any {
+        for (d in JavaInherit.directDecls(type.source!!.body)) if (d.impl) type.parentType?.let { p ->
+            p.initialize()
+            p.ancestors().firstNotNullOfOrNull { a ->
+                val written = JavaInherit.directDecls(a.source?.body) +
+                    (a.source?.body as? NodeBlock)?.children.orEmpty().filterIsInstance<NodeImpl>().flatMap { it.body.children.filterIsInstance<NodeVarDecl>() }
+                written.firstOrNull { it.name == d.name }?.typeAnn ?: a.memberTypes[d.name]
+            }?.let { d.implementing(it) }
+        }
+        return Unit
+    }
+}
+
+/** 本体の後に: 上書きと、Java のメソッドの実装を検査する */
+private class NodeInheritCheck(private val type: CakeTypeObject) : INode {
+    override fun eval(runtime: CakeRuntime): Any {
+        val body = (type.source!!.body as? NodeBlock)?.children.orEmpty()
+        val decls = body.filterIsInstance<NodeVarDecl>() + body.filterIsInstance<NodeImpl>().flatMap { it.body.children.filterIsInstance<NodeVarDecl>() }
+        val p = type.parentType
+        val javaNames = type.javaBase?.let { c -> JavaInherit.methods(c).map { it.name }.toSet() }.orEmpty()
+        val parent = p?.label ?: type.javaParent?.simpleName
+        for (d in decls) if (!d.impl && (p?.hasMember(d.name) == true || d.name in javaNames)) throw RuntimeException("${d.name} は $parent のメンバーなので impl を付けてください")
+        for (f in type.fields.take(type.ownCount)) if (p?.hasMember(f.name) == true) throw RuntimeException("フィールド ${f.name} は、$parent のメンバーと名前が重複しています")
+        JavaInherit.planFor(type).error?.let { throw RuntimeException(it.second) }
+        return Unit
+    }
 }

@@ -40,7 +40,7 @@ class CakeEnum(declScope: Scope, val source: NodeEnum) : CakeType {
         val member: Any = if (t.fields.isEmpty()) {
             // ただ1つの値も、バリアントのクラス（コンパイル版では sealed interface を実装したクラス）で作る
             val src = t.source
-            val obj = if (src != null) org.crpth.cake.compile.RecordClasses.instantiate(t, src.fields, src.fields, emptyList()) else CakeObject(t, emptyList())
+            val obj = if (src != null) org.crpth.cake.compile.RecordClasses.instantiate(t, src.fields, src.fields, emptyList()) else org.crpth.cake.PlainObject(t, emptyList())
             obj.also { singletons[variant] = it }
         } else t
         ns.scope.declare(variant, Variable(false, CakeRuntime.typeOf(member), member))

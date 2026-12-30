@@ -35,6 +35,7 @@ value class JavaSimpleType (override val clazz: Class<*>) : CakeType, MultiArg {
 
     // _（Any）は、レコードや Seq も含めて何でも受け取る
     override fun assignableFrom(type: CakeType) = clazz == Any::class.java ||
-        (type is JavaSimpleType && clazz.isAssignableFrom(type.clazz)) || (type is WrapperTypeObject && clazz.isAssignableFrom(type.clazz))
+        (type is JavaSimpleType && clazz.isAssignableFrom(type.clazz)) || (type is WrapperTypeObject && clazz.isAssignableFrom(type.clazz)) ||
+        (type is CakeTypeObject && type.javaSupers().any { clazz.isAssignableFrom(it) })
 
 }

@@ -26,7 +26,12 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
     private val src: String = input.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
 
-    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "trait", "impl", "enum", "match")
+    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "trait", "impl", "enum", "match", "super", "Super")
+
+    // 囲んでいる型の本体ごとに、<- U[…] で継承しているか（super を使えるか）
+    private val superCtx = ArrayList<Boolean>()
+    // まだ super$m か super ~ Super.m の形になっていない super と、その位置
+    private val looseSupers = java.util.IdentityHashMap<INode, Int>()
 
     private var pos = 0
     // 囲んでいる関数の引数: $x の対象（"self" / "it"）。どちらでもなければ null
@@ -160,7 +165,36 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         return NodeBlock(list)
     }
 
-    private fun statement(): INode = marked(::statementBody)
+    private fun statement(): INode = marked(::statementBody).also {
+        looseSupers.values.minOrNull()?.let { at -> pos = at; fail("super は super\$m か super ~ Super.m の形で使います") }
+    }
+
+    /** super / super$m */
+    private fun superValue(at: Int): INode {
+        fun bad(msg: String): Nothing { pos = at; fail(msg) }
+        if (superCtx.lastOrNull() != true) bad("super は、親のある型（let T: [...] <- U[...]）の本体の中でのみ使えます")
+        if (dollarSubjects.none { "self" in it }) bad("super は、self を受け取る関数の中でのみ使えます")
+        if (peek() == '$' && src.getOrNull(pos + 1)?.let { it.isLetter() || it == '_' } == true) {
+            pos++
+            val name = identifier()!!
+            return superDollar(name, typeArgs(), at)
+        }
+        return NodeSuper().also { looseSupers[it] = at }
+    }
+
+    private fun superDollar(name: String, targs: List<INode>?, at: Int): INode =
+        NodeDollar(NodeVar.of("self", null).also { it.pos = locate(at) }, name, targs, viaSuper = true).also { it.pos = locate(at) }
+
+    /** (a, super) ~ Super.m → (a) ~ super$m。その形でなければ null */
+    private fun superCall(args: List<INode>, f: INode): INode? {
+        val s = args.last() as? NodeSuper ?: return null
+        val m = (if (f is NodeCall) f.target else f) as? NodeMember ?: return null
+        if ((m.target as? NodeVar)?.name != "Super") return null
+        val at = looseSupers.remove(s)!!
+        val rest = (f as? NodeCall)?.args.orEmpty() + args.dropLast(1)
+        val d = superDollar(m.name, m.typeArgNodes, at)
+        return if (rest.isEmpty()) d else NodeCall(d, rest)
+    }
 
     private fun statementBody(): INode {
         if (peek() == '@') return implBlock()
@@ -297,7 +331,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             if (variants.any { it.first == name }) fail("バリアントの名前が重複しています: $name")
             skipWs()
             val node = when (peek()) {
-                '[' -> recordType() as NodeRecordType
+                '[' -> (recordType() as NodeRecordType).also { if (it.parent != null) fail("enum のバリアントは継承できません") }
                 // フィールドの並び（リスト）はレコードのクラスのキーなので、バリアントごとに別のものにする
                 '{' -> NodeRecordType(ArrayList(), namespaceBody())
                 else -> NodeRecordType(ArrayList(), null)
@@ -472,7 +506,11 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     /** @ や impl<…> の trait: 名前 ('.' 名前)* と、その型引数（Box<Int> の Int。実行時には使わない）*/
     private fun traitRef(): Pair<INode, List<TypeExpr>> {
         val at = pos
-        val t = typeAtom() as? TypeExpr.Name ?: run { pos = at; fail("trait の名前が必要です") }
+        val t = typeAtom()
+        if (t is TypeExpr.JClass) { // Java の interface かクラス（Comparator<String> のように型引数を付けてもよい）
+            return NodeClassRef(t.className, null).also { it.pos = locate(at) } to typeArgList()
+        }
+        if (t !is TypeExpr.Name) { pos = at; fail("trait の名前が必要です") }
         var node: INode = NodeVar.of(t.path[0] + if (t.isParam) "!" else "", null).also { it.pos = locate(at) }
         for (seg in t.path.drop(1)) node = NodeMember(node, seg).also { it.pos = locate(at) }
         return node to t.args
@@ -560,7 +598,8 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                     val opAt = pos            // '~' の位置
                     pos++
                     val f = factor()
-                    left = NodeCall(f, if (left is NodeTuple) left.items else listOf(left)).also { it.pos = locate(opAt) }
+                    val items = if (left is NodeTuple) left.items else listOf(left)
+                    left = (superCall(items, f) ?: NodeCall(f, items)).also { it.pos = locate(opAt) }
                     skipWs()
                     if (src.startsWith("&&", pos) || src.startsWith("||", pos))
                         fail("&& と || は ~ より先に結び付くので、(値 ~ 関数) のように ( ) で囲んでください")
@@ -927,6 +966,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                         "trait" -> traitBody()
                         "enum" -> enumBody()
                         "match" -> matchBody()
+                        "super" -> superValue(pos - name.length)
                         else -> fieldRef(name) ?: importedRef(name) ?: javaClassRef(name) ?: NodeVar.of(name, typeArgs())
                     }
                 } else {
@@ -1082,7 +1122,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val fields = mutableListOf<Pair<String, INode>>()
         val impls = mutableListOf<Pair<INode, String>>()
         val implArgs = mutableListOf<List<TypeExpr>>()
-        while (true) {
+        skipWs()
+        val empty = peek() == ']' // [] <- U[…]
+        while (!empty) {
             skipWs()
             var name = identifier() ?: fail("フィールド名が必要です")
             if (name == "impl") {
@@ -1116,11 +1158,62 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         depth--
         pos++ // ']'
         skipWs()
+        val parent = if (src.startsWith("<-", pos)) parentRef(fields.map { it.first }) else null
+        if (empty && parent == null) fail("フィールド名が必要です")
+        skipWs()
         val body = if (peek() == '{') {
             fieldCtx += fields.map { it.first }.toSet() to locals.size
-            try { namespaceBody() } finally { fieldCtx.removeAt(fieldCtx.size - 1) }
+            val savedTrait = inTrait
+            val savedImpl = inImpl
+            inTrait = false
+            inImpl = parent != null // 親のメンバーを impl let で上書きする
+            superCtx += parent != null
+            try { namespaceBody() } finally {
+                fieldCtx.removeAt(fieldCtx.size - 1)
+                superCtx.removeAt(superCtx.size - 1)
+                inTrait = savedTrait
+                inImpl = savedImpl
+            }
         } else null
-        return NodeRecordType(fields, body, impls, implArgs)
+        return NodeRecordType(fields, body, impls, implArgs, parent)
+    }
+
+    /** <- U[式, …] … 式には、この型のフィールドの名前を使える */
+    private fun parentRef(fields: List<String>): ParentRef {
+        pos += 2 // "<-"
+        skipAllWs()
+        val at = pos
+        val (type, typeArgs) = traitRef()
+        if (peek() != '[') fail("親の型の後に、[ ] で囲んだ引数が必要です（例: <- U[a, b]）")
+        pos++
+        depth++
+        val args = mutableListOf<INode>()
+        locals += fields.toMutableSet()
+        dollarSubjects += emptySet<String>()
+        superCtx += false
+        try {
+            skipWs()
+            while (peek() != ']') {
+                args += expr()
+                skipWs()
+                if (peek() == ',') { pos++; skipWs(); continue }
+                if (peek() != ']') fail("']' が必要です")
+            }
+        } finally {
+            locals.removeAt(locals.size - 1)
+            dollarSubjects.removeAt(dollarSubjects.size - 1)
+            superCtx.removeAt(superCtx.size - 1)
+        }
+        depth--
+        pos++
+        fun <T : INode> T.at() = also { it.pos = locate(at) }
+        // { a, b | 引数を SuperArgs にする }
+        val result = if (args.isEmpty()) NodeConst(SuperArgs(emptyList())).at() else NodeCall(NodeConst(SuperArgsFn(args.size)).at(), args).at()
+        val names = fields.ifEmpty { listOf("\$none") }
+        var fn = NodeFunction(NodeBlock(listOf(result)).at(), CakeArgument.Single(names.last())).at()
+        for (n in names.dropLast(1).asReversed()) fn = NodeFunction(NodeBlock(listOf(fn)).at(), CakeArgument.Single(n)).at()
+        fn.arity = names.size
+        return ParentRef(type, typeArgs, args, fn)
     }
 
     // ---- 型 ----
@@ -1189,22 +1282,27 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                     if (!JavaClasses.isPublic(full)) { pos = at; fail("クラスが見つかりません: ${path.joinToString(".")}") }
                     return TypeExpr.JClass(full, locate(at))
                 }
-                val args = mutableListOf<TypeExpr>()
-                if (peek() == '<') {
-                    pos++
-                    while (true) {
-                        skipAllWs()
-                        args += typeExpr()
-                        skipAllWs()
-                        if (peek() == ',') { pos++; continue }
-                        break
-                    }
-                    if (peek() != '>') fail("'>' が必要です")
-                    pos++
-                }
-                TypeExpr.Name(path, args, false, locate(at))
+                TypeExpr.Name(path, typeArgList(), false, locate(at))
             }
         }
+    }
+
+    /** '<' 型 (',' 型)* '>'。なければ空 */
+    private fun typeArgList(): List<TypeExpr> {
+        val args = mutableListOf<TypeExpr>()
+        if (peek() == '<' && src.getOrNull(pos + 1) != '-') {
+            pos++
+            while (true) {
+                skipAllWs()
+                args += typeExpr()
+                skipAllWs()
+                if (peek() == ',') { pos++; continue }
+                break
+            }
+            if (peek() != '>') fail("'>' が必要です")
+            pos++
+        }
+        return args
     }
 
     private fun number(): INode {

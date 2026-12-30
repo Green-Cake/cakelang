@@ -25,12 +25,14 @@ fun hasMember(runtime: CakeRuntime, obj: Any, name: String): Boolean {
     val t = CakeRuntime.memberTypeOf(obj)
     if (t.hasField(name)) return true
     if (try { (t.namespace(runtime).find(runtime, name) ?: org.crpth.cake.CakeSeq.Type.defaultFor(t, name)) != null } catch (_: RuntimeException) { false }) return true
+    if (t is CakeTypeObject && t.javaOwner(name) != null) return true
     if (t is org.crpth.cake.type.JavaSimpleType || t is org.crpth.cake.type.WrapperTypeObject) return t.clazz.methods.any { it.name == name }
     return false
 }
 
 // obj$name = obj ~ <objの型>.name
-class NodeDollar(val target: INode?, val name: String, val typeArgNodes: List<INode>? = null) : INode {
+// viaSuper … super$name（target は self）。囲んでいる型が上書きする前の、親のメンバー
+class NodeDollar(val target: INode?, val name: String, val typeArgNodes: List<INode>? = null, val viaSuper: Boolean = false) : INode {
 
     override fun eval(runtime: CakeRuntime): Any = access(runtime, targetValue(runtime), called = false)
 
@@ -46,10 +48,11 @@ class NodeDollar(val target: INode?, val name: String, val typeArgNodes: List<IN
         // <型> を書いていないときは null（namespace のメンバーを先に探すため。emptyList だと Java のメソッドしか探さない）
         val typeArgs = typeArgNodes?.let { evalTypeArgs(it, runtime) }
 
-        val type = CakeRuntime.memberTypeOf(obj)
-        val member = resolveMember(runtime, type, name, typeArgs)
+        val type = if (viaSuper) superType(runtime) else CakeRuntime.memberTypeOf(obj)
+        val member = (if (viaSuper) superMember(runtime, type as CakeTypeObject, obj, typeArgs) else null)
+            ?: resolveMember(runtime, type, name, typeArgs)
         // trait の let x@Int のような（self を受け取らない）メンバーは、値そのもの
-        if (type is CakeTypeObject && name in type.properties) return member
+        if (type is CakeTypeObject && type.isProperty(name)) return member
         val f = member as? CakeFunction
             ?: throw RuntimeException("${type.namespace(runtime)}.$name は関数ではないので、obj$name とは書けません")
         if (f is CakeNativeMethod) return if (called) BoundNative(f, obj) else f.bind(obj)
@@ -62,4 +65,28 @@ class NodeDollar(val target: INode?, val name: String, val typeArgNodes: List<IN
             throw e
         }
     }
+
+    /** super$x を引く型: Cake の親。Java のクラスを直接継承した型なら、その型自身 */
+    private fun superType(runtime: CakeRuntime): CakeTypeObject {
+        val owner = runtime.scope.find("Self")?.getValue() as? CakeTypeObject
+        if (owner == null || !owner.inherits) throw RuntimeException("super は、親のある型の本体の中でのみ使えます")
+        return owner.parentType?.takeIf { p -> p.hasField(name) || p.hasMember(name) || org.crpth.cake.CakeSeq.Type.defaultFor(p, name) != null } ?: owner
+    }
+
+    /** Java の親のメソッドなら、それを（上書きを通さずに）呼ぶ、生成したクラスのメソッド */
+    private fun superMember(runtime: CakeRuntime, type: CakeTypeObject, obj: Any, typeArgs: List<org.crpth.cake.type.CakeType>?): Any? {
+        val owner = runtime.scope.find("Self")!!.getValue() as CakeTypeObject
+        if (type !== owner) return null
+        val bridge = superBridgeName(owner.ancestors().count() - 1, name)
+        if (obj.javaClass.methods.none { it.name == bridge }) throw RuntimeException("Super に $name はありません")
+        return CakeNativeMethod(obj.javaClass, bridge, typeArgs)
+    }
+}
+
+/** 親の Java のメソッド name をそのまま呼ぶ、生成したクラスのメソッドの名前（depth は継承の深さ）*/
+fun superBridgeName(depth: Int, name: String) = "cake\$super$depth\$$name"
+
+/** super（値）。super$m と、super ~ Super.m の形にしたときだけ使え、構文解析で NodeDollar に置き換わる */
+class NodeSuper : INode {
+    override fun eval(runtime: CakeRuntime): Any = throw RuntimeException("super は super\$m か super ~ Super.m の形で使います")
 }

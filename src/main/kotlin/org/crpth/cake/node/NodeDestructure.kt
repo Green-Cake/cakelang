@@ -6,6 +6,7 @@ import org.crpth.cake.items
 import org.crpth.cake.CakeObject
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.Variable
+import org.crpth.cake.values
 
 class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: INode) : INode {
 
@@ -17,8 +18,9 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
 
         } else {
             val o = v as? CakeObject ?: throw RuntimeException("分解できるのはオブジェクトだけです: $v")
-            if (o.values.size != names.size) throw RuntimeException(
-                "${o.type.label} のフィールドは ${o.values.size} 個ですが、名前が ${names.size} 個あります"
+            // 継承したフィールドは、分解の対象にしない（コンストラクタの引数と同じ並び）
+            if (o.type.ownCount != names.size) throw RuntimeException(
+                "${o.type.label} のフィールドは ${o.type.ownCount} 個ですが、名前が ${names.size} 個あります"
             )
             for ((i, n) in names.withIndex()) {
                 if (n == "_") continue

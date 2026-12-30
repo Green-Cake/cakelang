@@ -34,7 +34,7 @@ class SeqTrait(private val rt: CakeRuntime, scope: Scope) : CakeTrait(rt, scope,
 
     /** 型 t が Seq を実装していれば、既定の実装 member */
     fun defaultFor(t: CakeType, member: String): Any? =
-        if (t is CakeTypeObject && this in t.traits) namespace(rt).find(rt, member) else null
+        if (t is CakeTypeObject && t.implements(this)) namespace(rt).find(rt, member) else null
 
     companion object {
         const val NAME = "Seq"

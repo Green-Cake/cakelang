@@ -29,7 +29,7 @@ import kotlin.system.exitProcess
 // ============================================================
 
 /** 生成クラスが実装するインターフェース */
-interface CompiledUnit {
+fun interface CompiledUnit {
     fun eval(r: CakeRuntime): Any
 }
 
@@ -45,7 +45,7 @@ interface ProgramClasses {
     /** ファイル番号 i の直下（$F<i>） */
     fun fileUnit(i: Int): CompiledUnit
     /** ノード番号 i のレコード型の値（$R<i>）を、変換済みの値から作る */
-    fun newRecord(i: Int, type: CakeTypeObject, values: Array<Any?>): CakeRecord
+    fun newRecord(i: Int, type: CakeTypeObject, values: Array<Any?>, ctor: String?, args: Array<Any?>): Any
 }
 
 /** 入口のクラスが、読み込まれたとき（静的初期化）に自分を登録する。名前で探したり new したりしない */
@@ -278,6 +278,29 @@ object CakeRT {
         return (f as? CakeFunction ?: throw RuntimeException("関数ではありません: $f")).run(self)
     }
 
+    // ---- 継承 ----
+
+    /** let T: […] <- U[式, …]: 親の引数を計算する関数を、型に渡す */
+    @JvmStatic fun withSuper(type: Any, fn: Any): Any { (type as CakeTypeObject).superArgs = fn; return type }
+
+    /** 静的に決まった、Java の親のコンストラクタ（記述子と、引数の型の箱のクラス）*/
+    @JvmStatic fun withConstructor(type: Any, desc: String, params: Array<Class<*>>): Any {
+        (type as CakeTypeObject).javaCtor = desc to params.toList()
+        return type
+    }
+
+    /** Java から呼ばれたメソッド: self の型のメンバーに、引数と self を渡す（null は Unit）*/
+    @JvmStatic fun callOverride(self: Any, name: String, args: Array<Any?>): Any {
+        var f: Any = (self as CakeObject).type.member(name)
+        for (a in args.map { it ?: Unit } + self) f = (f as? CakeFunction ?: throw RuntimeException("関数ではありません: $f")).run(a)
+        return f
+    }
+
+    /** その値を、Java のメソッドの戻り値の型にする（Unit は null）*/
+    @JvmStatic fun overrideResult(v: Any, type: Class<*>, name: String): Any? =
+        toJavaArg(v, type) ?: if (v === Unit && !isNumeric(type) && type != java.lang.Boolean::class.java) null
+            else throw RuntimeException("型が合いません: $name の戻り値は ${type.simpleName} ですが ${typeOf(v).label} でした")
+
     /** @Trait { … } の本体を実行したあと: 検査し、既定の実装を写し、実装したことを記録する */
     @JvmStatic fun implementTrait(trait: Any, rt: CakeRuntime, scope: Scope, node: Any): Any =
         at(node) { org.crpth.cake.node.implementTrait(rt, scope, trait, node as NodeImpl) }
@@ -447,7 +470,7 @@ object CakeRT {
         return true
     }
 
-    @JvmStatic fun fieldAt(v: Any, i: Int): Any = if (v is CakeRecord) v.get(i) else (v as CakeObject).values[i]
+    @JvmStatic fun fieldAt(v: Any, i: Int): Any = (v as CakeObject).cakeField(i)
 
     @JvmStatic fun litEq(v: Any, lit: Any): Boolean = cakeEquals(lit, v)
 
@@ -784,7 +807,7 @@ object CakeLinker {
         is NodeDollar -> listOfNotNull(n.target) + n.typeArgNodes.orEmpty()
         is NodeDestructure -> listOf(n.init)
         is NodeNamespace -> listOf(n.body)
-        is NodeRecordType -> n.fields.map { it.second } + n.impls.map { it.first } + listOfNotNull(n.body)
+        is NodeRecordType -> n.fields.map { it.second } + n.impls.map { it.first } + listOfNotNull(n.parent?.type, n.parent?.fn, n.body)
         is NodeSeq -> n.items
         is NodeTuple -> n.items
         is NodeClassRef -> n.paramNodes.orEmpty()
@@ -813,7 +836,7 @@ object CakeLinker {
         is NodeAssign -> NodeAssign(n.name, s[0])
         is NodeReturn -> NodeReturn(s[0])
         is NodeMember -> NodeMember(s[0], n.name, n.typeArgNodes)
-        is NodeDollar -> NodeDollar(s[0], n.name, n.typeArgNodes)
+        is NodeDollar -> NodeDollar(s[0], n.name, n.typeArgNodes, n.viaSuper)
         is NodeDestructure -> NodeDestructure(n.names, n.mutable, s[0])
         is NodePatternDecl -> NodePatternDecl(n.pattern, s[0])
         is NodeCompose -> NodeCompose(s[0], s[1])
@@ -947,7 +970,7 @@ object CakeLinker {
         val res = CakeResolver(runtimeNames - p.declared).resolve(p)
         val a = arrayOfNulls<Any>(p.nodes.size)
         for ((i, n) in p.nodes.withIndex()) {
-            if (n is NodeRecordType) RecordClasses.preset[n.fields] = { t, vs -> entry.newRecord(i, t, vs.toTypedArray()) }
+            if (n is NodeRecordType) RecordClasses.preset[n.fields] = { t, vs, ctor, args -> entry.newRecord(i, t, vs.toTypedArray(), ctor, args.toTypedArray()) }
             a[i] = when (n) {
                 is NodeFunction -> res.fnOf[n]?.takeIf { it.fast }?.let { fs ->
                     FastFnInfo(n.paramName, n.paramType, selfChainOf(n), fs.ownFrame, fs.scopeReturn, fs.token)
@@ -955,8 +978,9 @@ object CakeLinker {
                 is NodeVar -> BuiltinRef(n.name)
                 is NodeNamespace ->
                     NodeNamespace(n.name, CompiledNode(UnitRef { entry.unit(i) })).also { it.pos = n.pos }
-                is NodeRecordType -> if (n.body == null) null else
-                    NodeRecordType(n.fields, CompiledNode(UnitRef { entry.unit(i) }), n.impls).also { it.pos = n.pos }
+                is NodeRecordType -> if (n.body == null && n.parent == null) null else
+                    NodeRecordType(n.fields, CompiledNode(if (n.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(i) }),
+                        n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos }
                 is NodeTrait ->
                     NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.pos = n.pos }
                 is NodeUse -> {
@@ -1184,9 +1208,17 @@ class CakeResolver(private val builtins: Set<String>) {
     /** let f<型>: … で宣言されたことのある名前（呼び出しは名前で引いて型で選ぶ） */
     private val overloaded = HashSet<String>()
 
+    /** サブタイプが impl let で書いた名前。T.m を番号で直接読まずに、値の型から引く */
+    private val overridden = HashSet<String>()
+
+    /** <- U[式, …] */
+    private fun parent(n: NodeRecordType, l: Lex) = n.parent?.let { walkInterp(it.type, l); walk(it.fn, l) }
+
     fun resolve(p: ProgramAst): Resolution {
         fun scan(n: INode) {
             if (n is NodeVarDecl && n.typeArgs.isNotEmpty()) overloaded += n.name
+            if (n is NodeRecordType && n.parent != null) for (c in (n.body as? NodeBlock)?.children.orEmpty())
+                for (d in if (c is NodeImpl) c.body.children else listOf(c)) if (d is NodeVarDecl && d.impl) overridden += d.name
             CakeLinker.children(n).forEach(::scan)
         }
         p.files.forEach { scan(it.ast) }
@@ -1300,6 +1332,7 @@ class CakeResolver(private val builtins: Set<String>) {
                     // let A: [...] { 本体 }: 本体は A の namespace
                     init.fields.forEach { walkInterp(it.second, l) }
                     init.impls.forEach { walkInterp(it.first, l) }
+                    parent(init, l)
                     init.body?.let { region(it, l, true, onceHere(l), n.name) }
                 } else if (init is NodeTrait) {
                     // let T: trait { 本体 }: 既定の実装は T の namespace
@@ -1357,6 +1390,7 @@ class CakeResolver(private val builtins: Set<String>) {
             is NodeRecordType -> {
                 n.fields.forEach { walkInterp(it.second, l) }
                 n.impls.forEach { walkInterp(it.first, l) }
+                parent(n, l)
                 n.body?.let { region(it, l, true, false, null) }
             }
             is NodeTrait -> {
@@ -1382,7 +1416,7 @@ class CakeResolver(private val builtins: Set<String>) {
                 }
                 cs.forEach { walk(it, l) }
                 // Name.x: 1回だけ実行される namespace のメンバーなら、番号で直接読む
-                if (n is NodeMember && n.typeArgNodes == null) {
+                if (n is NodeMember && n.typeArgNodes == null && n.name !in overridden) {
                     val t = n.target
                     if (t is NodeVar) lookupNs(t.name, l)?.get(n.name)?.let { res.memberGlobal[n] = it }
                 }

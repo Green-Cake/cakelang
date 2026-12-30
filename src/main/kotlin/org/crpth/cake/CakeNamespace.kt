@@ -12,6 +12,8 @@ class CakeNamespace(
     val fullName: String get() = fullNameOf()
     val scope = Scope(parent)
     var validate: ((Set<String>) -> Unit)? = null
+    /** 継承した型の namespace なら、親の型のもの（ここにないメンバーを探す）*/
+    var parentNs: CakeNamespace? = null
     private val pending = ArrayDeque<INode>()
     private var initializing = false
 
@@ -24,7 +26,7 @@ class CakeNamespace(
     // なければ null
     fun find(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any? {
         initialize(r)
-        return scope.findLocal(member)?.getValue(typeArgs)
+        return scope.findLocal(member)?.getValue(typeArgs) ?: parentNs?.find(r, member, typeArgs)
     }
 
     fun tryGet(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any? = find(r, member, typeArgs)

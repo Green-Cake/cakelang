@@ -2,7 +2,13 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeNamespace
 import org.crpth.cake.CakeNativeMethod
+import org.crpth.cake.CakeObject
 import org.crpth.cake.CakeRuntime
+import org.crpth.cake.func.CakeFunction
+import org.crpth.cake.func.SelfChained
+import org.crpth.cake.func.TailForwarder
+import org.crpth.cake.func.selfChainLength
+import org.crpth.cake.type.CakeTypeObject
 import org.crpth.cake.CakeSeq
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.JavaSimpleType
@@ -24,6 +30,7 @@ fun resolveMember(r: CakeRuntime, t: Any, name: String, typeArgs: List<CakeType>
         if (t.hasField(name)) t.getter(name)
         else t.namespace(r).find(r, name, typeArgs ?: emptyList())
             ?: CakeSeq.Type.defaultFor(t, name) // @Seq を実装した型の map など
+            ?: (t as? CakeTypeObject)?.javaOwner(name)?.let { CakeNativeMethod(it, name, typeArgs) } // Java の親のメソッド
             ?: t.namespace(r).get(r, name, typeArgs ?: emptyList())
     }
     else -> throw RuntimeException("'.$name' を使えるのは型だけです: $t")
@@ -31,9 +38,31 @@ fun resolveMember(r: CakeRuntime, t: Any, name: String, typeArgs: List<CakeType>
 
 class NodeMember(val target: INode, val name: String, val typeArgNodes: List<INode>? = null) : INode {
 
-    override fun eval(runtime: CakeRuntime): Any =
-        resolveMember(runtime, target.evalAt(runtime), name, typeArgNodes?.let { evalTypeArgs(it, runtime) })
+    override fun eval(runtime: CakeRuntime): Any {
+        val t = target.evalAt(runtime)
+        val m = resolveMember(runtime, t, name, typeArgNodes?.let { evalTypeArgs(it, runtime) })
+        // U.m に、m を上書きしたサブタイプの値を渡すと、上書きした方を呼ぶ（u$m と同じ）
+        if (t is CakeTypeObject && t.enumOf == null && m is CakeFunction && m !is CakeNativeMethod && !t.hasField(name)) {
+            val n = selfChainLength(m)
+            if (n >= 1) return VirtualMember(m, t, name, n)
+        }
+        return m
+    }
 
+}
+
+/** 型 owner のメソッド name。最後に受け取る self の型が上書きしていれば、それを呼ぶ */
+class VirtualMember(
+    private val f: CakeFunction, private val owner: CakeTypeObject, private val name: String,
+    override val selfChain: Int, private val got: List<Any> = emptyList(),
+) : TailForwarder(), SelfChained {
+    override fun runTail(arg: Any): Any {
+        if (selfChain > 1) return VirtualMember(f, owner, name, selfChain - 1, got + arg)
+        val t = (arg as? CakeObject)?.type
+        var cur: Any = if (t != null && t !== owner && t.isA(owner)) t.member(name) else f
+        for (a in got) cur = (cur as CakeFunction).run(a)
+        return (cur as? CakeFunction ?: throw RuntimeException("関数ではありません: $cur")).runTail(arg)
+    }
 }
 
 

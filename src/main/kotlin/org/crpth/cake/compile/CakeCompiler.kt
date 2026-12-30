@@ -183,10 +183,12 @@ object CakeCompiler {
         checker.check(p) // 型エラーがあればここで止まる
         val builtins = runtimeNames - p.declared
         // 生成するクラスの階層（スタックマップの計算に使う）: レコードのクラスと enum の sealed interface
+        val shapes = RecordShapes(checker, p, prefix)
         val generated = HashMap<ClassDesc, ClassHierarchyResolver.ClassHierarchyInfo>()
         val CD_REC = ClassDesc.of(CakeRecord::class.java.name)
         for ((i, n) in p.nodes.withIndex()) when (n) {
-            is NodeRecordType -> generated[ClassDesc.of(CakeLinker.recordClassName(prefix, i))] = ClassHierarchyResolver.ClassHierarchyInfo.ofClass(CD_REC)
+            is NodeRecordType -> generated[ClassDesc.of(CakeLinker.recordClassName(prefix, i))] =
+                ClassHierarchyResolver.ClassHierarchyInfo.ofClass(shapes.of(n).let { s -> s.parentClass ?: s.javaParent?.let { ClassDesc.of(it.name) } } ?: CD_REC)
             is NodeEnum -> generated[ClassDesc.of(enumIfaceName(prefix, i))] = ClassHierarchyResolver.ClassHierarchyInfo.ofInterface()
         }
         val cf = ClassFile.of(
@@ -201,7 +203,7 @@ object CakeCompiler {
         val unitIndices = ArrayList<Int>() // $U<i> のうち CompiledUnit のもの
 
         val res = CakeResolver(builtins).resolve(p)
-        val types = TypeInfo(checker, res)
+        val types = TypeInfo(checker, res, shapes)
         findDirects(checker, res, types)
 
         /** 領域（ファイル、namespace / 型の本体、スコープ方式の関数）: CompiledUnit.eval(CakeRuntime) */
@@ -288,11 +290,14 @@ object CakeCompiler {
                     val enumIface = rdef?.enumOf?.node?.let { p.index[it] }?.let {
                         RecordClassGen.TraitIface(ClassDesc.of(enumIfaceName(prefix, it)), emptyList())
                     }
-                    val ifaces = listOfNotNull(enumIface) + rdef?.traits.orEmpty().mapNotNull { td ->
+                    // 親が実装した trait のうち、この型が上書きしたメンバーは、もう一度作る
+                    val redone = rdef?.parent?.ancestors()?.flatMap { it.traits }.orEmpty().toList().map { td -> td to td.dispatchMembers().filter { it.first in rdef!!.implDecls } }
+                    val own = rdef?.traits.orEmpty().map { it to it.dispatchMembers() } + redone.filter { it.second.isNotEmpty() }
+                    val ifaces = listOfNotNull(enumIface) + own.mapNotNull { (td, members) ->
                         val ti = td.node?.let { p.index[it] } ?: return@mapNotNull null
-                        RecordClassGen.TraitIface(ClassDesc.of(traitIfaceName(prefix, ti)), td.dispatchMembers().map { (m, k) ->
+                        RecordClassGen.TraitIface(ClassDesc.of(traitIfaceName(prefix, ti)), members.map { (m, k) ->
                             // その型のメンバーの関数（impl let か既定の実装）が d を持てば、直接呼ぶ
-                            val decl = rdef!!.implDecls[m] ?: td.defaultDecls[m]
+                            val decl = rdef!!.implDecls[m] ?: if (rdef.parent?.findMember(m) != null) null else td.defaultDecls[m]
                             val info = (decl?.init as? NodeFunction)?.let { types.directs[it] }?.takeIf { it.chain.size == k }
                             val direct = info?.let {
                                 val owner = ClassDesc.of(CakeLinker.unitName(prefix, p.index[it.outer]!!))
@@ -302,7 +307,7 @@ object CakeCompiler {
                             RecordClassGen.TraitMethod(m, k - 1, direct.takeIf { field == null }, field, td.isProperty(m))
                         })
                     }
-                    out[rc] = RecordClassGen.bytes(rc, n.fields, ifaces, SeqTrait.isSeqRecord(n))
+                    out[rc] = RecordClassGen.bytes(rc, shapes.of(n), ifaces, SeqTrait.isSeqRecord(n), rdef?.javaPlan, RecordClasses.superNames(n))
                     n.body?.let { b -> res.regionOf[b]?.let { regionUnit(CakeLinker.unitName(prefix, i), b, it) } }
                 }
             }
@@ -350,7 +355,6 @@ object CakeCompiler {
         val self = ClassDesc.of(prefix)
         val cdEntry = cd(ProgramClasses::class.java)
         val cdUnit = cd(CompiledUnit::class.java)
-        val cdRecord = cd(CakeRecord::class.java)
         val cdTypeObj = cd(CakeTypeObject::class.java)
         val records = p.nodes.withIndex().filter { it.value is NodeRecordType }
 
@@ -399,10 +403,15 @@ object CakeCompiler {
                 }
             }
             // newRecord(i, type, values): 変換済みの値を、フィールドの JVM の型に合わせて渡して new する
-            cb.withMethodBody("newRecord", MethodTypeDesc.of(cdRecord, CD_int, cdTypeObj, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC) { c ->
+            cb.withMethodBody("newRecord", MethodTypeDesc.of(CD_Object, CD_int, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC) { c ->
                 switchNew(c, 1, records.map { it.index }) { i ->
                     val node = p.nodes[i] as NodeRecordType
                     val cls = ClassDesc.of(CakeLinker.recordClassName(prefix, i))
+                    if (node.parent != null) {
+                        c.aload(2); c.aload(3); c.aload(4); c.aload(5)
+                        c.invokestatic(cls, RecordClassGen.MAKE, MethodTypeDesc.of(CD_Object, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY))
+                        return@switchNew
+                    }
                     val types = node.fields.map { RecordClassGen.jvmType(it.second) }
                     c.new_(cls); c.dup(); c.aload(2)
                     types.forEachIndexed { j, t ->
@@ -708,7 +717,7 @@ object CakeCompiler {
         }
     }
 
-    private class TypeInfo(checker: CakeTypeChecker, res: Resolution) {
+    private class TypeInfo(checker: CakeTypeChecker, res: Resolution, private val shapes: RecordShapes) {
         val directs = IdentityHashMap<NodeFunction, DirectInfo>()
         val overloadTarget: Map<NodeCall, NodeVarDecl> = checker.overloadCalls
         val traitCalls: Map<NodeDollar, TraitCall> = checker.traitCalls
@@ -725,7 +734,10 @@ object CakeCompiler {
         val javaRefs = checker.javaRefs
         val javaPartials = checker.javaPartials
         val javaFields = checker.javaFields
+        val recordDefs: Map<NodeRecordType, TRecordDef> = checker.recordDefs
         val recordFields = checker.recordFields
+        /** レコードの i 番目のフィールドの、JVM のフィールド */
+        fun slotOf(rf: RecordField): RecordShape.Slot = shapes.of(rf.record).fields[rf.index]
         val dollarMembers = checker.dollarMembers
         val vars = IdentityHashMap<VarInfo, Ty>()
 
@@ -1232,7 +1244,18 @@ object CakeCompiler {
                 n is NodeCopy -> { copyTypeOrNull(n); copyValues(n); k(n); call("copyFn", mt(O, O, CD_OBJ_ARRAY, O)) }
                 n is NodeNestedCopy -> { expr(n.copy); call("nestedCopy", mt(O, O)) }
                 n is NodeNamespace -> { rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN) }
-                n is NodeRecordType && n.body != null -> { rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN) }
+                n is NodeRecordType && (n.body != null || n.parent != null) -> {
+                    rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN)
+                    n.parent?.let { expr(it.fn); call("withSuper", mt(O, O, O)) }
+                    types.recordDefs[n]?.javaCtor?.let { k -> // Java の親のコンストラクタが静的に決まった
+                        c.loadConstant(cv(JavaInherit.descriptor(k.parameterTypes)))
+                        c.loadConstant(cv(k.parameterCount)); c.anewarray(ConstantDescs.CD_Class)
+                        k.parameterTypes.forEachIndexed { i, p ->
+                            c.dup(); c.loadConstant(cv(i)); c.loadConstant(jdesc(p.boxed())); c.aastore()
+                        }
+                        call("withConstructor", mt(O, O, CD_String, ConstantDescs.CD_Class.arrayType()))
+                    }
+                }
                 n is NodeTrait -> { rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN) } // 本体はコンパイル済み
                 n is NodeImpl -> implNode(n)
                 n is NodeUse -> { rt(); cur(); a(n); k(n); call("useIn", MT_USE_IN) }
@@ -1596,16 +1619,17 @@ object CakeCompiler {
         private fun recordFieldIs(n: INode, t: ClassDesc): Boolean {
             val rf = types.recordFields[n] ?: return false
             if (t == CD_Object) return false
-            return RecordClassGen.jvmType(rf.record.fields[rf.index].second) == t
+            return types.slotOf(rf).desc == t
         }
 
         /** レコードの生成クラスのフィールドを getfield で読む。want がそのプリミティブなら箱に入れない */
         private fun emitRecordField(n: NodeDollar, rf: RecordField, want: ST?) {
             val cls = recordClassFor(rf.record) ?: error("レコードのクラスがありません")
-            val t = RecordClassGen.jvmType(rf.record.fields[rf.index].second)
+            val slot = types.slotOf(rf)
+            val t = slot.desc
             expr(n.target!!)
             c.checkcast(cls)
-            c.getfield(cls, "f${rf.index}", t)
+            c.getfield(cls, slot.jvm, t)
             ST.ofDesc(t)?.let { if (want != it) box(it) }
         }
 
@@ -1739,8 +1763,10 @@ object CakeCompiler {
                     tryInvoke(node, e.declaringClass.name) { b -> b.invokespecial(owner, INIT_NAME, MethodTypeDesc.of(ConstantDescs.CD_void, *ps.map { jdesc(it) }.toTypedArray())) }
                 }
                 is Method -> {
+                    val sup = jc.superOf // super$m: 親のメソッドをそのまま呼ぶメソッドが、レコードのクラスにある
                     val owner = e.declaringClass
-                    val od = jdesc(owner)
+                    val od = if (sup != null) recordClassFor(sup.node!!)!! else jdesc(owner)
+                    val mname = if (sup != null) superBridgeName(sup.ancestors().count() - 1, e.name) else e.name
                     val ps = e.parameterTypes
                     val type = MethodTypeDesc.of(jdesc(e.returnType), *ps.map { jdesc(it) }.toTypedArray())
                     if (Modifier.isStatic(e.modifiers)) {
@@ -1760,7 +1786,7 @@ object CakeCompiler {
                         c.checkcast(od)
                         temps.forEach { (kind, slot) -> c.loadLocal(kind, slot) }
                         tryInvoke(node) { b ->
-                            if (owner.isInterface) b.invokeinterface(od, e.name, type) else b.invokevirtual(od, e.name, type)
+                            if (owner.isInterface && sup == null) b.invokeinterface(od, mname, type) else b.invokevirtual(od, mname, type)
                         }
                     }
                     convertReturn(e.returnType, want)

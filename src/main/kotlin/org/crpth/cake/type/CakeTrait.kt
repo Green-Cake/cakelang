@@ -40,15 +40,13 @@ open class CakeTrait(
     /** この trait を実装した型の値なら受け取る */
     override fun coerce(v: Any): Any? {
         val t = CakeRuntime.typeOf(v) as? CakeTypeObject ?: return null
-        t.namespace(runtime).find(runtime, "Self") // 型の本体（@trait { … } を含む）を初期化させる
-        return if (this in t.traits) v else null
+        return if (t.implements(this)) v else null
     }
 
     override fun assignableFrom(type: CakeType): Boolean {
         if (type === this) return true
         if (type !is CakeTypeObject) return false
-        type.namespace(runtime).find(runtime, "Self") // 型の本体を初期化させる
-        return this in type.traits
+        return type.implements(this)
     }
 
     override fun toString() = label

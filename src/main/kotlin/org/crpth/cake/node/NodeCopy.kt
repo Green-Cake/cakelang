@@ -2,7 +2,8 @@ package org.crpth.cake.node
 
 import org.crpth.cake.CakeObject
 import org.crpth.cake.CakeRuntime
-import org.crpth.cake.CakeSeq
+import org.crpth.cake.PlainObject
+import org.crpth.cake.values
 import org.crpth.cake.compile.RecordClasses
 import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.type.CakeType
@@ -49,7 +50,7 @@ fun copyRecord(r: Any, typeValue: Any?, names: List<String>, values: List<Any>):
         val v = values[i]
         vs[k] = coerceField(t, k, if (v is NestedCopy) v.change.run(vs[k]) else v)
     }
-    val src = t.source ?: return CakeObject(t, vs)
+    val src = t.source ?: return PlainObject(t, vs)
     return RecordClasses.instantiate(t, src.fields, src.fields, vs)
 }
 

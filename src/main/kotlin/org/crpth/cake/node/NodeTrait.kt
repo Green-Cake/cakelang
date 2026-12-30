@@ -1,6 +1,7 @@
 package org.crpth.cake.node
 
 import org.crpth.cake.CakeRuntime
+import org.crpth.cake.JavaInherit
 import org.crpth.cake.Scope
 import org.crpth.cake.Variable
 import org.crpth.cake.compile.HasChildren
@@ -55,9 +56,19 @@ class NodeImpl(val trait: INode, val body: NodeBlock, val args: List<TypeExpr> =
 
 /** @Trait { … } の本体を実行したあとの処理（インタプリタとコンパイル済みのコードで共通）*/
 fun implementTrait(runtime: CakeRuntime, scope: Scope, traitValue: Any, node: NodeImpl): Any {
+    JavaInherit.classOfType(traitValue)?.let { c ->
+        // Java の interface: 実装するメソッドは、値のクラスを作るときに決める
+        JavaInherit.implementError(c)?.let { throw RuntimeException(it) }
+        val self = selfType(scope) ?: throw RuntimeException("@${c.simpleName} { … } は型の本体の中でのみ使えます")
+        self.javaIfaces += c
+        return Unit
+    }
     val t = traitValue as? CakeTrait ?: throw RuntimeException("@ の後には trait が必要です: $traitValue")
     val self = selfType(scope) ?: throw RuntimeException("@${t.label} { … } は型の本体の中でのみ使えます")
     val decls = node.body.children.filterIsInstance<NodeVarDecl>()
+    self.parentType?.takeIf { it.implements(t) }?.let { p ->
+        throw RuntimeException("${p.label} がすでに ${t.label} を実装しているので、@${t.label} を付けずに、本体に impl let を直接書いてください")
+    }
     val byField = fieldsFor(runtime, scope, self, t)
     for (d in decls) {
         if (d.impl && d.name !in t.memberNames) throw RuntimeException("${t.label} に ${d.name} はありません")
@@ -103,10 +114,10 @@ private fun fieldsFor(runtime: CakeRuntime, scope: Scope, self: CakeTypeObject, 
 /** 実装がそろっているか調べ、既定の実装を写し、型が trait を実装したことを記録する */
 private fun registerTrait(runtime: CakeRuntime, scope: Scope, self: CakeTypeObject, t: CakeTrait, byField: Set<String>, args: List<TypeExpr> = emptyList()) {
     for (a in t.abstracts) {
-        if (a !in byField && scope.findLocal(a) == null) throw RuntimeException("${t.label} の $a が実装されていません")
+        if (a !in byField && scope.findLocal(a) == null && self.parentType?.hasMember(a) != true) throw RuntimeException("${t.label} の $a が実装されていません")
     }
     if (t !is org.crpth.cake.type.SeqTrait) for (d in t.defaults) { // Seq の既定の実装は、使うときに Seq から引く
-        if (d in byField || scope.findLocal(d) != null) continue
+        if (d in byField || scope.findLocal(d) != null || self.parentType?.hasMember(d) == true) continue
         val v = t.namespace(runtime).get(runtime, d)
         scope.declare(d, Variable(false, CakeRuntime.typeOf(v), v))
     }
@@ -125,6 +136,7 @@ private fun registerTrait(runtime: CakeRuntime, scope: Scope, self: CakeTypeObje
         if (m in byField) self.traitMembers[m] = self.getter(m)
         else scope.findLocal(m)?.let { self.traitMembers[m] = it.getValue() }
     }
+    self.memberTypes += t.source.memberTypes(args)
 }
 
 /** trait の let m@型 が、self を受け取らないメンバー（let x@Int など。t$x は値そのもの）か */

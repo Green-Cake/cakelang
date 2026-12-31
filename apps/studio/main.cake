@@ -11,6 +11,7 @@
 
 use `swing`
 use `panes`
+use `icon`
 use java.awt.image.BufferedImage
 use javax.swing.JTextPane
 use org.crpth.cake.CakeSession
@@ -85,7 +86,9 @@ let editor: (16 ~ Swing.textArea, (
     runButton
 ) ~ seq) ~ Editor
 let layout: ((((editor$view, console$view, 0.65) ~ Swing.rows) ~ theme$split, gallery$view, 0.5) ~ Swing.columns) ~ theme$split
-let window: ("Cake Studio", layout, 1280, 800, { unit ~ canDiscard }) ~ Swing.window
+let window: ("Cake Studio", layout, 1280, 800, theme, { unit ~ canDiscard }) ~ Swing.appWindow
+(theme ~ CakeIcon.images, window) ~ Swing.setIcons
+let dialogs: (theme, window) ~ Swing.dialogs
 
 let fileName@String? -> String: match { Value[p] => (p ~ java.io.File<String>)$getName; Null => "無題.cake" }
 
@@ -108,7 +111,7 @@ let runSource: { u |
 
 // 保存していない変更があれば、捨ててよいか尋ねる
 let canDiscard: { u |
-    editor$text = saved || (("保存していない変更があります。破棄しますか？", window) ~ Swing.confirm)
+    editor$text = saved || (("保存していない変更があります。破棄しますか？", "破棄") ~ dialogs$confirm)
 }
 
 let useFile: { p@String, text@String |
@@ -121,7 +124,7 @@ let useFile: { p@String, text@String |
 
 let openFile: { u |
     (unit ~ canDiscard) ~ if {
-        ("Cake のソース", "cake", window) ~ Swing.chooseOpen ~ match {
+        ("Cake のソース", "cake") ~ dialogs$chooseOpen ~ match {
             Value[p] => {
                 let raw: p ~ IO.readText
                 crlf: "\r\n" ~ raw$contains
@@ -136,7 +139,7 @@ let openFile: { u |
 }
 
 let saveFile: { u |
-    let target: path ~ match { Value[p] => p ~ Maybe.Value; Null => ("Cake のソース", "cake", window) ~ Swing.chooseSave }
+    let target: path ~ match { Value[p] => p ~ Maybe.Value; Null => ("Cake のソース", "cake") ~ dialogs$chooseSave }
     target ~ match {
         Value[p] => {
             let text: editor$text
@@ -149,10 +152,10 @@ let saveFile: { u |
 }
 
 let saveImage: { img@BufferedImage |
-    ("PNG 画像", "png", window) ~ Swing.chooseSave ~ match {
+    ("PNG 画像", "png") ~ dialogs$chooseSave ~ match {
         Value[p] => {
             ((img, "png", p ~ java.io.File<String>) ~ javax.imageio.ImageIO.write) ~ if { unit } {
-                ("画像を書き出せませんでした: " + p, window) ~ Swing.alert
+                "画像を書き出せませんでした: " + p ~ dialogs$alert
             }
         }
         Null => unit

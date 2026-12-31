@@ -10,6 +10,10 @@ import org.crpth.cake.values
 
 class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: INode) : INode {
 
+    companion object {
+        const val NO_REST = "Seq の分解には、残りの要素を受け取る名前（_rest か _）がちょうど 1 つ必要です"
+    }
+
     override fun eval(runtime: CakeRuntime): Any {
         val v = init.evalAt(runtime)
         if(v is ISeq && v !is CakeObject) {
@@ -50,7 +54,7 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
             names.first().startsWith('_') -> {
 
                 if(names.last().startsWith('_'))
-                    throw RuntimeException("Illegal destruction grammar!")
+                    throw RuntimeException(NO_REST)
 
                 val remain = CakeSeq(list.list.dropLast(names.size-1))
 
@@ -65,7 +69,9 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
             else -> {
 
                 if(names.count { it.startsWith('_') } != 1)
-                    throw RuntimeException("Illegal destruction grammar!")
+                    throw RuntimeException(NO_REST)
+                if(list.list.size < names.size - 1)
+                    throw RuntimeException("分解する名前が ${names.size - 1} 個ありますが、要素は ${list.list.size} 個です")
 
                 val i = names.indexOfFirst { it.startsWith('_') }
 
@@ -75,11 +81,7 @@ class NodeDestructure(val names: List<String>, val mutable: Boolean, val init: I
                 val lastName = names.takeLast(lastSize)
 
                 val first = list.list.subList(0, i)
-                val rest = try {
-                    CakeSeq(list.list.subList(i, list.list.size-lastSize))
-                } catch (e: IndexOutOfBoundsException) {
-                    CakeSeq.EMPTY
-                }
+                val rest = CakeSeq(list.list.subList(i, list.list.size-lastSize))
                 val last = list.list.subList(list.list.size-lastSize, list.list.size)
 
                 first.forEachIndexed { index, any ->

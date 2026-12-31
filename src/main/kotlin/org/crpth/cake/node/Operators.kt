@@ -74,10 +74,11 @@ object Operators {
     }
 
     /** = で等しい値どうしが同じ数になるハッシュ値（1 と 1.0、0.0 と -0.0 は等しい）。Seq は要素から計算する */
-    private fun hashOf(v: Any?): Int = when (v) {
+    internal fun hashOf(v: Any?): Int = when (v) {
         is Number -> if (v is Int || v is Long || v is Short || v is Byte || v is Float || v is Double) (v.toDouble() + 0.0).hashCode() else v.hashCode()
         is CakeObject -> v.hashCode()
         is org.crpth.cake.ISeq -> v.fold(1) { h, x -> 31 * h + hashOf(x) }
+        is IntProgression -> v.fold(1) { h, x -> 31 * h + hashOf(x) }
         else -> v.hashCode()
     }
 

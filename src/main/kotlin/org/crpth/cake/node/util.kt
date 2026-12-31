@@ -1,5 +1,7 @@
 package org.crpth.cake.node
 
+import org.crpth.cake.LazySeq
+import org.crpth.cake.seqOf
 import org.crpth.cake.type.CakeType
 
 // ============================================================
@@ -62,8 +64,14 @@ fun cakeEquals(l: Any, r: Any): Boolean =
         }
         l is Char && r is String -> l.toString() == r
         l is String && r is Char -> l == r.toString()
-        else -> Operators.equal(l, r) ?: (l == r)
+        else -> objectEquals(l, r)
     }
+
+/** 数と文字のほか。cakeEquals を小さく保つ（JIT が呼び出し元に展開できるように）ため、分けている */
+private fun objectEquals(l: Any, r: Any): Boolean =
+    // 1..3 と #(1, 2, 3) も、中身を比べる
+    if (l is IntProgression && r is LazySeq || l is LazySeq && r is IntProgression) seqOf(l)!! == seqOf(r)!!
+    else Operators.equal(l, r) ?: (l == r)
 
 fun cakeCompare(l: Any, r: Any): Int = when {
     l is Number && r is Number -> when (maxOf(rank(l), rank(r))) {

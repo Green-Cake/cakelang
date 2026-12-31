@@ -44,7 +44,9 @@ class CakeRuntime(
         val NothingType = JavaSimpleType(Nothing::class.java)
 
         /** var の型: enum のバリアントの値なら、その enum（ほかのバリアントも代入できる）*/
-        fun varTypeOf(v: Any): CakeType = (v as? CakeObject)?.type?.enumOf ?: typeOf(v)
+        fun varTypeOf(v: Any): CakeType = (v as? CakeObject)?.type?.enumOf ?:
+            // 関数のクラスは 1 つずつ違うので、var にはどの関数でも代入できるようにする
+            if (v is CakeFunction && v !is CakeObject && v !is ISeq && v !is CakeType) FunctionType else typeOf(v)
 
         fun typeOf(v: Any): CakeType = when (v) {
             is CakeObject -> v.type

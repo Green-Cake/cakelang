@@ -220,7 +220,7 @@ object CakeCompiler {
 
         val res = CakeResolver(builtins).resolve(p)
         val types = TypeInfo(checker, res, shapes)
-        findDirects(checker, res, types)
+        findDirects(checker, res, types, builtins)
 
         /** 領域（ファイル、namespace / 型の本体、スコープ方式の関数）: CompiledUnit.eval(CakeRuntime) */
         fun regionUnit(name: String, body: INode, fs: FnScope) {
@@ -724,7 +724,7 @@ object CakeCompiler {
         return out
     }
 
-    private fun findDirects(checker: CakeTypeChecker, res: Resolution, types: TypeInfo) {
+    private fun findDirects(checker: CakeTypeChecker, res: Resolution, types: TypeInfo, builtins: Set<String>) {
         for ((node, v) in res.declVar) {
             val d = node as NodeVarDecl
             types.declOf[v] = d
@@ -750,6 +750,58 @@ object CakeCompiler {
             val ret = stOfTy(t)?.takeIf { it.prim && chain.last().block.children.isNotEmpty() }
             types.directs[f] = DirectInfo(f, chain, kinds, ret, localParams)
         }
+        // プリミティブで返すメソッドは、ほかの関数への末尾呼び出しでスタックを積む（TailCall を返せない）。
+        // 呼んだ先から自分に戻ってくるかもしれない関数は、Object で返す
+        val calls = IdentityHashMap<NodeFunction, List<NodeFunction?>>() // null は、コンパイル時に決まらない呼び先
+        fun callsOf(f: NodeFunction) = calls.getOrPut(f) { tailTargets(f, res, types, builtins) }
+        fun returnsTo(f: NodeFunction): Boolean {
+            val seen: MutableSet<NodeFunction> = java.util.Collections.newSetFromMap(IdentityHashMap())
+            val todo = ArrayDeque<NodeFunction?>(callsOf(f).filter { it !== f }) // 自分への呼び出しはループになる
+            while (todo.isNotEmpty()) {
+                val g = todo.removeLast() ?: return true
+                if (g === f) return true
+                if (seen.add(g)) todo += callsOf(g)
+            }
+            return false
+        }
+        for ((f, d) in types.directs.entries.toList())
+            if (d.retKind != null && returnsTo(f)) types.directs[f] = DirectInfo(d.outer, d.chain, d.paramKinds, null, d.localParams)
+    }
+
+    /** 関数の本体の最後の式 n から、末尾位置の呼び出しを集める（if と match は枝の最後）*/
+    private fun tailCalls(n: INode, res: Resolution, builtins: Set<String>, found: (NodeCall) -> Unit) {
+        if (n !is NodeCall || n in res.interp) return
+        if (res.matchVars[n] != null) { // match の各枝の値
+            (n.target as NodeMatch).arms.forEach { (_, body) ->
+                (if (body is NodeBlock) body.children.lastOrNull() else body)?.let { tailCalls(it, res, builtins, found) }
+            }
+            return
+        }
+        val s = CakeLinker.ifShape(n, builtins)
+        if (s != null) {
+            s.thenFn.block.children.lastOrNull()?.let { tailCalls(it, res, builtins, found) }
+            s.elseFn?.block?.children?.lastOrNull()?.let { tailCalls(it, res, builtins, found) }
+            return
+        }
+        if (CakeLinker.forShape(n, builtins) != null || CakeLinker.loopShape(n, builtins) != null) return
+        found(n)
+    }
+
+    /** f が末尾で呼ぶ、let で定義した関数。引数や var の関数など、決まらないものは null。組み込みの関数と型は入れない */
+    private fun tailTargets(f: NodeFunction, res: Resolution, types: TypeInfo, builtins: Set<String>): List<NodeFunction?> {
+        val out = ArrayList<NodeFunction?>()
+        chainOf(f).last().block.children.lastOrNull()?.let { last ->
+            tailCalls(last, res, builtins) { n ->
+                val v = (n.target as? NodeVar)?.let { res.varRef[it] } ?: return@tailCalls
+                val d = types.declOf[v]
+                when (val init = d?.takeIf { !it.mutable && it.typeArgs.isEmpty() }?.init) {
+                    is NodeFunction -> out += init
+                    is NodeMatch -> out += init.lambda
+                    else -> out += null
+                }
+            }
+        }
+        return out
     }
 
     private class TypeInfo(checker: CakeTypeChecker, res: Resolution, private val shapes: RecordShapes) {
@@ -827,19 +879,7 @@ object CakeCompiler {
 
         /** 関数の本体の最後の式から、末尾位置の呼び出しを集める */
         private fun markTail(n: INode) {
-            if (n !is NodeCall || n in res.interp) return
-            if (res.matchVars[n] != null) { // match の各枝の値
-                (n.target as NodeMatch).arms.forEach { (_, body) -> (if (body is NodeBlock) body.children.lastOrNull() else body)?.let(::markTail) }
-                return
-            }
-            val s = CakeLinker.ifShape(n, builtins)
-            if (s != null) {
-                s.thenFn.block.children.lastOrNull()?.let(::markTail)
-                s.elseFn?.block?.children?.lastOrNull()?.let(::markTail)
-                return
-            }
-            if (CakeLinker.forShape(n, builtins) != null || CakeLinker.loopShape(n, builtins) != null) return
-            tailNodes += n
+            tailCalls(n, res, builtins) { tailNodes += it }
         }
 
         /** 外側の関数への return を受け止める関数では、末尾呼び出しをしない（抜けた後に return が来るため） */

@@ -1933,7 +1933,11 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                         if (last.length > 1) bind(last.drop(1), t)
                         n.names.dropLast(1).forEach { bind(it, e) }
                     }
-                    else -> err(n, "Illegal destruction grammar!")
+                    // (a, _mid, z): 真ん中に残りが入る
+                    n.names.count { it.startsWith('_') } == 1 -> n.names.forEach {
+                        if (!it.startsWith('_')) bind(it, e) else if (it.length > 1) bind(it.drop(1), t)
+                    }
+                    else -> err(n, NodeDestructure.NO_REST)
                 }
             }
             t is TDyn -> n.names.forEach { bind(it.removePrefix("_").ifEmpty { "_" }, TDyn) }

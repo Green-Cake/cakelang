@@ -12,7 +12,20 @@ import org.crpth.cake.func.CakeFunction
 // ============================================================
 
 abstract class LazySeq : ISeq {
+    /** 中身が同じ並びなら等しい（要素は Cake の = で比べる）。@Seq を実装したレコードは、レコードとして比べるので等しくない */
+    override fun equals(other: Any?): Boolean = this === other || (other is LazySeq && sameItems(this, other))
+    override fun hashCode(): Int = org.crpth.cake.node.Operators.hashOf(this)
+
     override fun toString() = joinToString(", ", "[", "]")
+}
+
+/** 要素を先頭から順に比べる。違う要素が見つかれば、その先は計算しない */
+internal fun sameItems(a: ISeq, b: ISeq): Boolean {
+    if (a.knownSize >= 0 && b.knownSize >= 0 && a.knownSize != b.knownSize) return false
+    val x = a.iterator()
+    val y = b.iterator()
+    while (x.hasNext()) if (!y.hasNext() || !org.crpth.cake.node.cakeEquals(x.next(), y.next())) return false
+    return !y.hasNext()
 }
 
 /** 番号で引ける並びを順に読む */

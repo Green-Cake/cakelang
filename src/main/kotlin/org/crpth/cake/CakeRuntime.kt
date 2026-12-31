@@ -94,6 +94,9 @@ class CakeRuntime(
     /** out と outln の書き先。null なら標準出力 */
     var output: ((String) -> Unit)? = null
 
+    /** 関数の呼び出しを見張るもの（ブラウザーで試すページで、深い再帰と終わらない計算を止めるため）。普段は null */
+    var watch: CallWatch? = null
+
     /** false なら警告を出さない（型検査で出したあとなど）*/
     var warnings = true
     private val warned = HashSet<String>()

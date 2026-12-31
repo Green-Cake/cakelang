@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cake Playground</title>
+  <meta name="description" content="プログラミング言語 Cake を、インストールせずにブラウザーで試せます。">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cjrtnc.leaningtech.com/5.1/loader.js" defer></script>
+  <script src="script.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <h1><img src="icon.svg" alt="" width="28" height="28">Cake Playground</h1>
+    <nav>
+      <a href="https://github.com/Green-Cake/cakelang#文法ガイド">文法ガイド</a>
+      <a href="https://github.com/Green-Cake/cakelang">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="toolbar">
+    <button id="run" class="primary" title="Ctrl + Enter">実行</button>
+    <button id="stop" disabled>停止</button>
+    <label>例 <select id="examples"><option value="">選ぶ…</option></select></label>
+    <button id="share">リンクをコピー</button>
+    <span id="status" role="status">準備中…</span>
+  </div>
+
+  <main>
+    <section class="pane" aria-label="ソース">
+      <div id="gutter" aria-hidden="true"></div>
+      <div class="editor">
+        <pre id="highlight" aria-hidden="true"></pre>
+        <textarea id="source" aria-label="Cake のソース" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="off"></textarea>
+      </div>
+    </section>
+    <section class="pane output" aria-label="出力">
+      <pre id="output" tabindex="0"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <span>ソースはこのブラウザーの中だけで実行され、サーバーには送られません。</span>
+    <a href="https://cheerpj.com/">Built with CheerpJ</a>
+  </footer>
+</body>
+</html>

@@ -118,18 +118,12 @@ class StringSourceSet(
     private val text: String,
     private val baseDir: File,
 ) : CakeSourceSet {
-    override val mainKey: String = "<main>"
+    // use するファイルと同梱のライブラリの探し方は、baseDir に name というファイルがあるときと同じ
+    private val files = FileSourceSet(File(baseDir, name))
+    override val mainKey: String = files.mainKey
 
-    override fun read(key: String): Pair<String, String> =
-        if (key == mainKey) name to text else File(key).let { it.name to it.readText() }
-
-    override fun resolve(fromKey: String, path: String): String {
-        val n = if (path.endsWith(".cake")) path else "$path.cake"
-        val dir = if (fromKey == mainKey) baseDir else File(fromKey).parentFile
-        val f = File(n).let { if (it.isAbsolute) it else File(dir, n) }
-        if (!f.isFile) throw RuntimeException("use: ファイルが見つかりません: $path（探した場所: ${f.path}）")
-        return f.canonicalPath
-    }
+    override fun read(key: String): Pair<String, String> = if (key == mainKey) name to text else files.read(key)
+    override fun resolve(fromKey: String, path: String): String = files.resolve(fromKey, path)
 }
 
 /** 型検査をしてからファイルを実行する */

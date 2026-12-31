@@ -1,0 +1,151 @@
+:root {
+  color-scheme: dark;
+  --surface: #1e222d;
+  --bar: #161922;
+  --line: #2c3242;
+  --ink: #dce2ee;
+  --muted: #94a0b8;
+  --accent: #6eb4ff;
+  --on-accent: #0e1626;
+  --selection: #384e7a;
+  --keyword: #c4a5ff;
+  --string: #7ed3a0;
+  --number: #f2b880;
+  --type: #7fd0e0;
+  --operator: #6eb4ff;
+  --error: #ff8f8f;
+  --mono: ui-monospace, "Cascadia Code", Consolas, Menlo, "BIZ UDGothic", "Noto Sans Mono CJK JP", monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --surface: #ffffff;
+    --bar: #f1f3f8;
+    --line: #d5dae5;
+    --ink: #232a3a;
+    --muted: #5b667e;
+    --accent: #1f64b8;
+    --on-accent: #ffffff;
+    --selection: #c6dbf7;
+    --keyword: #7440b8;
+    --string: #1f7a47;
+    --number: #a3530c;
+    --type: #0e6e80;
+    --operator: #1f64b8;
+    --error: #b82c2c;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bar);
+  color: var(--ink);
+  font: 14px/1.6 system-ui, "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+}
+
+a { color: var(--accent); }
+::selection { background: var(--selection); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---- 上の帯 ---- */
+
+header, .toolbar, footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 16px;
+}
+
+header { justify-content: space-between; padding-bottom: 0; }
+h1 { display: flex; align-items: center; gap: 10px; margin: 0; font-size: 17px; font-weight: 600; }
+nav { display: flex; gap: 16px; }
+
+button, select {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled), select:hover { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: default; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.primary:hover:not(:disabled) { filter: brightness(1.08); }
+select { padding: 0 8px; margin-left: 4px; }
+#status { margin-left: auto; color: var(--muted); }
+
+/* ---- ソースと出力 ---- */
+
+main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 1px;
+  background: var(--line);
+  border-block: 1px solid var(--line);
+}
+
+.pane { display: flex; min-width: 0; min-height: 0; background: var(--surface); overflow: hidden; }
+.pane:focus-within { box-shadow: inset 0 2px 0 var(--accent); }
+
+#gutter, #highlight, #source, #output {
+  margin: 0;
+  padding: 12px;
+  border: 0;
+  font: 14px/1.6 var(--mono);
+  tab-size: 4;
+}
+
+#gutter { padding-right: 4px; min-width: 44px; color: var(--muted); text-align: right; white-space: pre; user-select: none; overflow: hidden; }
+.editor { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+
+/* 色を付けた文字の上に、文字が透明な入力欄を重ねる */
+#highlight { position: absolute; top: 0; left: 0; min-width: 100%; white-space: pre; pointer-events: none; }
+#source {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  outline: none;
+  overflow: auto;
+  white-space: pre;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+}
+#source::selection { background: var(--selection); color: transparent; }
+#highlight { z-index: 1; }
+
+#output { flex: 1; min-width: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; outline-offset: -2px; }
+#output .error { color: var(--error); }
+#output .note { color: var(--muted); }
+#output button { height: auto; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; }
+
+.k { color: var(--keyword); }
+.s { color: var(--string); }
+.n { color: var(--number); }
+.t { color: var(--type); }
+.o { color: var(--operator); }
+.c { color: var(--muted); }
+
+footer { justify-content: space-between; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 760px) {
+  main { grid-template: minmax(0, 3fr) minmax(0, 2fr) / minmax(0, 1fr); }
+  /* 16px より小さいと、iPhone では入力のたびに拡大される */
+  #gutter, #highlight, #source, #output { font-size: 16px; }
+  #status { margin-left: 0; }
+}

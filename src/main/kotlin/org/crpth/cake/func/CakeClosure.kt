@@ -34,6 +34,8 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
     }
 
     override fun runTail(arg: Any): Any {
+        val watch = runtime.watch
+        watch?.enter()
         val saved = runtime.scope
         val frame = Scope(captured)
         frame.returnable = node.param !is CakeArgument.Void
@@ -70,6 +72,7 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
         } finally {
             frame.running = false
             runtime.scope = saved
+            watch?.exit()
         }
     }
 }

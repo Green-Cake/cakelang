@@ -1,0 +1,42 @@
+# Cake Playground（ブラウザーで Cake を試すページ）を GitHub Pages に公開する。
+# リポジトリの Settings → Pages → Source を「GitHub Actions」にしておく。
+name: Playground
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 24
+      - run: sh gradlew playground
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/playground
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -51,7 +51,9 @@ picked ~ for { i | i$name + ": " + (10 ~ i$discounted) ~ outln }
 
 ## 動かしてみる
 
-JDK 24 以上が必要です。`hello.cake` を作ります。
+インストールせずに、ブラウザーの [Cake Playground](https://green-cake.github.io/cakelang/) で試せます。
+
+手元で動かすには、JDK 24 以上が必要です。`hello.cake` を作ります。
 
 ```cake
 "Hello, Cake!" ~ outln
@@ -315,6 +317,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 ```
 
 - `parity` は、[cake-tests](cake-tests) のすべてのプログラムをインタプリタとコンパイル版で実行し、結果が同じかを比べます。最後の行が `不一致 0` なら合格です。
+- ブラウザーで試すページは [playground](playground) にあります。`gradlew playground` で、処理系の jar と合わせて `build/playground` に書き出します。`master` にプッシュすると、GitHub Actions が GitHub Pages に公開します。処理系は、ブラウザー用の JVM の [CheerpJ](https://cheerpj.com/) で動きます。
 - `javaapi` は、[java-tests](java-tests) の Cake を jar に書き出し、Java から使って出力を比べます。
 
 ## ライセンス

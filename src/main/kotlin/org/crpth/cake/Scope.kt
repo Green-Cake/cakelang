@@ -29,18 +29,18 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
 
         when(val v = vars[name]) {
             null -> {
-                vars[name] = VariableOverloaded(mutableMapOf(typeArgs to value))
+                vars[name] = VariableOverloaded(typeArgs, value)
             }
             is Variable -> {
                 if (!replaceable(name)) throw RuntimeException("オーバーロード変数と通常の変数は同時に宣言できません")
-                vars[name] = VariableOverloaded(mutableMapOf(typeArgs to value))
+                vars[name] = VariableOverloaded(typeArgs, value)
             }
             is VariableOverloaded -> {
 
                 if(typeArgs in v.values && !replaceable(name))
                     throw RuntimeException("$name<${typeArgs.joinToString { it.label }}> は既に宣言されています")
 
-                v.values[typeArgs] = value
+                v.put(typeArgs, value)
 
             }
         }

@@ -5,6 +5,7 @@ import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.CakeSeq
 import org.crpth.cake.MultiArg
+import org.crpth.cake.OverloadSite
 import org.crpth.cake.seqOfOne
 import org.crpth.cake.VariableOverloaded
 import org.crpth.cake.func
@@ -32,6 +33,9 @@ class NodeCall(val target: INode, val args: List<INode>) : INode {
     private object Underscore : Arg
 
     var tail = false
+
+    /** コンパイル版で、オーバーロードの選んだ結果を覚えておくところ */
+    @JvmField var overloadSite: OverloadSite? = null
 
     override fun eval(runtime: CakeRuntime): Any {
 

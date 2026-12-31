@@ -15,7 +15,8 @@ class CakeNamespace(
     /** 継承した型の namespace なら、親の型のもの（ここにないメンバーを探す）*/
     var parentNs: CakeNamespace? = null
     private val pending = ArrayDeque<INode>()
-    private var initializing = false
+    @Volatile var initializing = false
+        private set
     @Volatile private var ready = true
 
     init {

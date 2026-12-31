@@ -91,6 +91,13 @@ open class CakeTypeObject(
     /** 本体（@Trait { … } を含む）がまだ実行されていなければ実行する */
     fun initialize() { runtime?.let { ns.find(it, "Self") } }
 
+    /** 自分か親の本体を実行している途中か */
+    val initializing: Boolean get() {
+        var t: CakeTypeObject? = this
+        while (t != null) { if (t.ns.initializing) return true; t = t.parentType }
+        return false
+    }
+
     fun hasMember(name: String): Boolean = runtime?.let { ns.find(it, name) } != null || name in abstracts
 
     /** メンバー name（上書きしたものを優先し、なければ親のもの）*/

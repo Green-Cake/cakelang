@@ -260,7 +260,13 @@ object CakeRT {
         val name = (n.target as NodeVar).name
         return at(node) {
             val v = scope.find(name) ?: throw RuntimeException("未定義の変数: $name")
-            var f: Any = if (v is VariableOverloaded) v.getValue(args.map { typeOf(it!!) }) else v.getValue()
+            var f: Any = if (v is VariableOverloaded) {
+                val site = n.overloadSite
+                site?.find(v, args) ?: run {
+                    val version = v.version
+                    v.getValue(args.map { typeOf(it!!) }).also { n.overloadSite = OverloadSite.remember(site, v, version, args, it) }
+                }
+            } else v.getValue()
             for ((i, a) in args.withIndex()) {
                 val fn = f as? CakeFunction ?: throw RuntimeException("${i + 1}個目の引数の適用先が関数ではありません: $f")
                 f = fn.run(a!!)

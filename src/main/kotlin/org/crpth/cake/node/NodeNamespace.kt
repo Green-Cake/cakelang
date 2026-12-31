@@ -20,7 +20,7 @@ class NodeNamespace(val name: String, val body: INode) : INode {
                 throw RuntimeException("namespace $name: 同じ名前の変数が既にあります")
 
             variable.values[emptyList()]?.value as CakeNamespace? ?: CakeNamespace({ scope.prefix + name }, scope).also {
-                variable.values[emptyList()] = ValueTyped(CakeRuntime.typeOf(it), it)
+                variable.put(emptyList(), ValueTyped(CakeRuntime.typeOf(it), it))
             }
 
         } else when (val v = variable?.getValue()) {

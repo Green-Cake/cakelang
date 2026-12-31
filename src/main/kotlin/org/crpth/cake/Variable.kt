@@ -25,7 +25,19 @@ class Variable(override val mutable : Boolean, val type: CakeType, var value: An
 
 data class ValueTyped(val type: CakeType, val value: Any)
 
-class VariableOverloaded(val values: MutableMap<List<CakeType>, ValueTyped> = mutableMapOf()) : IVariable {
+class VariableOverloaded(typeArgs: List<CakeType>, value: ValueTyped) : IVariable {
+
+    private val table = linkedMapOf(typeArgs to value)
+    val values: Map<List<CakeType>, ValueTyped> get() = table
+
+    /** 候補を足すか置き換えるたびに増える（OverloadSite が、覚えた結果を捨てるため）*/
+    var version = 0
+        private set
+
+    fun put(typeArgs: List<CakeType>, value: ValueTyped) {
+        table[typeArgs] = value
+        version++
+    }
 
     override val mutable : Boolean = false
 
@@ -76,6 +88,50 @@ class VariableOverloaded(val values: MutableMap<List<CakeType>, ValueTyped> = mu
 // ============================================================
 // オーバーロードの選び方（インタプリタと型検査器で共通）
 // ============================================================
+
+/**
+ * コンパイル版で、実行時に候補を選ぶ呼び出しの場所（NodeCall）ごとに覚えておく、引数の型と選んだ関数の組。
+ * 変えずに作り直すので、ほかのスレッドから読んでもよい。
+ */
+class OverloadSite private constructor(
+    private val of: VariableOverloaded,
+    private val version: Int,
+    private val keys: Array<Array<Any>>,
+    private val found: Array<Any>,
+) {
+
+    private fun fresh(v: VariableOverloaded) = v === of && v.version == version
+
+    /** 覚えていれば、その関数 */
+    fun find(v: VariableOverloaded, args: Array<Any?>): Any? {
+        if (!fresh(v)) return null
+        next@ for (i in keys.indices) {
+            val k = keys[i]
+            for (j in k.indices) if (keyOf(args[j]!!) !== k[j]) continue@next
+            return found[i]
+        }
+        return null
+    }
+
+    companion object {
+
+        private const val MAX = 4
+
+        /** CakeRuntime.typeOf が同じ型になるものは、同じ値になる */
+        private fun keyOf(v: Any): Any = if (v is CakeObject) v.type else v.javaClass
+
+        /** v の候補から選ぶ前の version と、選んだ f を覚えたもの。覚えられなければ old のまま */
+        fun remember(old: OverloadSite?, v: VariableOverloaded, version: Int, args: Array<Any?>, f: Any): OverloadSite? {
+            if (v.version != version) return old
+            // 型の本体を実行している途中は、実装した trait がまだそろっていない
+            if (args.any { it is CakeObject && it.type.initializing }) return old
+            val key = Array(args.size) { keyOf(args[it]!!) }
+            if (old == null || !old.fresh(v)) return OverloadSite(v, version, arrayOf(key), arrayOf(f))
+            if (old.keys.size >= MAX) return old
+            return OverloadSite(v, version, old.keys + key, old.found + f)
+        }
+    }
+}
 
 sealed interface OverloadChoice {
     data class Chosen(val index: Int) : OverloadChoice

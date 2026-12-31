@@ -43,6 +43,7 @@ class VariableOverloaded(val values: MutableMap<List<CakeType>, ValueTyped> = mu
         return when (val r = select(typeArgs)) {
             is OverloadChoice.Chosen -> candidate(r.index)
             OverloadChoice.Ambiguous -> OverloadDispatcher(this)
+            is OverloadChoice.Conflict -> throw RuntimeException(conflictText(typeArgs, r))
             else -> throw RuntimeException("型引数に合う候補がありません: ${typeArgs.joinToString { it.label }}。候補：${candidatesText()}")
         }
     }
@@ -54,8 +55,12 @@ class VariableOverloaded(val values: MutableMap<List<CakeType>, ValueTyped> = mu
             eq = { k, a -> k == a },
             assign = { k, a -> a == nothing || k.assignableFrom(a) },
             keyAssign = { k, other -> k.assignableFrom(other) },
+            open = { a -> a == nothing },
         )
     }
+
+    fun conflictText(typeArgs: List<CakeType>, c: OverloadChoice.Conflict) =
+        overloadConflict(typeArgs.joinToString { it.label }, c.indices.map { i -> values.keys.elementAt(i).joinToString { it.label } })
 
     fun candidate(index: Int): Any = values.values.elementAt(index).value
 
@@ -76,15 +81,20 @@ sealed interface OverloadChoice {
     data class Chosen(val index: Int) : OverloadChoice
     data object None : OverloadChoice
     data object Ambiguous : OverloadChoice
+    /** 引数はそろっているが、どれも同じくらい合っていて選べない（indices は、その候補）*/
+    data class Conflict(val indices: List<Int>) : OverloadChoice
     /** 静的には決められない（実行時に選ぶ）*/
     data object Unknown : OverloadChoice
 }
+
+fun overloadConflict(actual: String, candidates: List<String>) =
+    "オーバーロードの候補を1つに決められません（引数の型: $actual）。同じくらい合う候補：${candidates.joinToString { "<$it>" }}"
 
 /**
  * 実際の型の並び actual に合う候補（keys の番号）を選ぶ。keys は宣言した順。
  *   1. 型引数がすべて等しい候補
  *   2. 数が同じで、各位置に代入できる候補のうち、最も具体的なもの（他のどの候補にも代入できる）。
- *      なければ宣言した順で最初のもの
+ *      なければ Conflict。ただし、まだ分からない引数（部分適用の _。open が true）があれば、値がそろうまで待つ（Ambiguous）
  *   3. actual の方が短いとき（途中までの適用）: 先頭がすべて代入できる候補がちょうど1つならそれ
  * assign が null を返したら「静的には分からない」として Unknown を返す。
  */
@@ -94,6 +104,7 @@ fun <K, A> selectOverload(
     eq: (K, A) -> Boolean,
     assign: (K, A) -> Boolean?,
     keyAssign: (K, K) -> Boolean,
+    open: (A) -> Boolean = { false },
 ): OverloadChoice {
     val n = actual.size
     keys.indexOfFirst { k -> k.size == n && k.indices.all { eq(k[it], actual[it]) } }
@@ -120,7 +131,12 @@ fun <K, A> selectOverload(
     if (applicable.isNotEmpty()) {
         fun moreSpecific(x: List<K>, y: List<K>) = x.indices.all { keyAssign(y[it], x[it]) }
         val best = applicable.firstOrNull { i -> applicable.all { j -> i == j || moreSpecific(keys[i], keys[j]) } }
-        return OverloadChoice.Chosen(best ?: applicable.first())
+        if (best != null) return OverloadChoice.Chosen(best)
+        if (actual.any(open)) return OverloadChoice.Ambiguous
+        // ほかの候補より明らかに広いものは、エラー文に出さない
+        return OverloadChoice.Conflict(applicable.filter { i ->
+            applicable.none { j -> i != j && moreSpecific(keys[j], keys[i]) && !moreSpecific(keys[i], keys[j]) }
+        })
     }
 
     val prefix = ArrayList<Int>()
@@ -152,13 +168,15 @@ class OverloadDispatcher(
 
     override fun run(arg: Any): Any {
         val all = got + arg
-        return when (val r = v.select(all.map { CakeRuntime.typeOf(it) })) {
+        val types = all.map { CakeRuntime.typeOf(it) }
+        return when (val r = v.select(types)) {
             is OverloadChoice.Chosen -> {
                 var cur: Any = v.candidate(r.index)
                 for (a in all) cur = (cur as? CakeFunction ?: throw RuntimeException("関数ではありません: $cur")).run(a)
                 cur
             }
             OverloadChoice.Ambiguous -> OverloadDispatcher(v, all) // まだ決まらない: 次の引数を待つ
+            is OverloadChoice.Conflict -> throw RuntimeException(v.conflictText(types, r))
             else -> throw RuntimeException(
                 "引数の型（${all.joinToString { CakeRuntime.typeOf(it).label }}）に合う候補がありません。候補：${v.candidatesText()}"
             )

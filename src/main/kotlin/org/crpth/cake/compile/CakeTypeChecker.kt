@@ -1295,6 +1295,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 cand.scheme?.let { instantiate(it) } ?: TDyn
             }
             OverloadChoice.None -> err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
+            is OverloadChoice.Conflict -> err(n, "$name: " + overloadConflict(
+                argTys.joinToString { it?.let(::showTy) ?: "関数" }, choice.indices.map { i -> b.cands[i].key.joinToString { showTy(it) } }))
             OverloadChoice.Ambiguous, OverloadChoice.Unknown -> TDyn // 実行時に選ぶ（残りの引数を待って選ぶこともある）
         }
         nodeTypes[n.target] = ty

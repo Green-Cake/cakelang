@@ -38,6 +38,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     // 囲んでいる関数ごとに、$x の左辺になりうる名前（self という名前の引数と、暗黙の引数 it）
     private val dollarSubjects = ArrayList<Set<String>>()
     private var depth = 0 // 丸括弧のネスト。>0 の間は改行を読み飛ばす
+    private var fixedPos: SourcePos? = null // パーサーが作ったソースを読むとき: すべてのノードの位置
     private var usesOperators = false // 演算子の trait（@Add など）を実装する型があるか
     private var inTrait = false // trait { … } の直下: 値のない let m@型 を書ける
     private var inImpl = false  // @Trait { … } の直下: impl let を書ける
@@ -607,6 +608,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val (trait, args) = traitRef()
         if (trait is NodeVar && trait.name in Operators.MEMBERS && blocks.none { trait.name in it.names.declared || trait.name in it.used }) usesOperators = true
         skipWs()
+        if (trait is NodeVar && trait.name == Operators.AUTO_HASH && blocks.none { trait.name in it.names.declared || trait.name in it.used }) return autoHash(trait)
         if (peek() != '{') fail("@${"trait"} の後には '{' が必要です")
         val savedTrait = inTrait
         val savedImpl = inImpl
@@ -614,6 +616,17 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         inImpl = true
         val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
         return NodeImpl(trait, body, args)
+    }
+
+    /** @AutoHash（後の { } は省ける）: すべてのフィールドから計算する Hash の実装にする */
+    private fun autoHash(name: INode): INode {
+        val at = pos
+        if (peek() == '{') { pos++; skipSeparators(); if (peek() == '}') pos++ else { pos = at; fail("AutoHash の { } の中には何も書けません（自分で書くときは @Hash { impl let hash: … }）") } }
+        usesOperators = true
+        val sub = CakeParser(Operators.AUTO_HASH_BODY)
+        sub.fixedPos = name.pos
+        sub.inImpl = true
+        return NodeImpl(NodeVar.of("Hash", null).also { it.pos = name.pos }, sub.statements(null).also { it.pos = name.pos }).also { it.auto = true }
     }
 
     /** lookahead が true なら、名前の並びでなければ（{ (n - 1) ~ f } など）エラーにせず null を返す */
@@ -1260,6 +1273,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                 inImpl = savedImpl
             }
         } else null
+        body?.children?.filterIsInstance<NodeImpl>()?.filter { (it.trait as? NodeVar)?.name == "Hash" }?.let { hs ->
+            if (hs.size > 1 && hs.any { it.auto }) fail(if (hs.all { it.auto }) "AutoHash を2回書いています" else "Hash と AutoHash は、どちらか片方だけを実装してください")
+        }
         return NodeRecordType(fields, body, impls, implArgs, parent)
     }
 
@@ -1499,6 +1515,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     }
 
     private fun locate(offset: Int): SourcePos {
+        fixedPos?.let { return it }
         var i = lineStarts.binarySearch(offset)
         if (i < 0) i = -i - 2 // offset より前の、最後の行頭
         return SourcePos(name, i + 1, offset - lineStarts[i] + 1)

@@ -296,6 +296,10 @@ object CakeRT {
         return f
     }
 
+    /** Java のクラスを継承した型の equals と hashCode: Eq や Hash を実装していなければ null */
+    @JvmStatic fun eqOrNull(self: Any, other: Any?): Any? = if (self === other) true else org.crpth.cake.node.Operators.equal(self, other)
+    @JvmStatic fun hashOrNull(self: Any): Any? = org.crpth.cake.node.Operators.hash(self as CakeObject)
+
     /** その値を、Java のメソッドの戻り値の型にする（Unit は null）*/
     @JvmStatic fun overrideResult(v: Any, type: Class<*>, name: String): Any? =
         toJavaArg(v, type) ?: if (v === Unit && !isNumeric(type) && type != java.lang.Boolean::class.java) null

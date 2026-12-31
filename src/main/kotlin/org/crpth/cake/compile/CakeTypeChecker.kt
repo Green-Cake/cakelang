@@ -1035,7 +1035,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             prepareInherit(def, body, env)
             try { checkNsBody(def.ns, body, env, TTypeValue(TypeEntity.Record(def))) } finally { currentSelf = prev }
             checkFieldTraits(def)
+            warnNoHash(def)
         }
+    }
+
+    /** Eq を実装しているのに、Hash がない（インタプリタは NodeInheritCheck）*/
+    private fun warnNoHash(def: TRecordDef) {
+        fun TRecordDef.has(trait: String) = traits.any { it.name == trait && it.node?.operators == true }
+        if (def.has("Eq") && def.ancestors().none { it.has("Hash") }) rt?.warn(Operators.NO_HASH, (def.node?.body as? NodeBlock)?.eqBlock()?.pos ?: def.node?.pos)
     }
 
     private fun checkNsBody(ns: NsInfo, body: INode, env: TEnv, self: Ty?) {

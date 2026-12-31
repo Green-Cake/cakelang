@@ -9,6 +9,7 @@ import java.io.PrintStream
  * cake-tests/ の各 .cake を、インタプリタとコンパイル版の両方で実行して、出力とエラーが一致するかを調べる。
  *   名前が _typeerror.cake で終わるものは、型検査でエラーになることを確かめる（インタプリタは型検査をしないので比べない）。
  *   名前が _parseerror.cake で終わるものは、両方が CakeError になり、1行目のコメント（// の後）の文を含むことも確かめる。
+ *   名前が _warning.cake で終わるものは、両方が、1行目のコメントの文を含む警告を出すことも確かめる。ほかのものは、警告が出れば不一致。
  * 実行: このファイルの main を IntelliJ から実行（作業ディレクトリはプロジェクトのルート）
  */
 fun main(args: Array<String>) {
@@ -18,16 +19,19 @@ fun main(args: Array<String>) {
     var fail = 0
     for (f in files) {
         val ok = if (f.name.endsWith("_typeerror.cake")) {
-            val (_, err) = capture { CakeCompiler.compile(f) }
+            val (_, err, _) = capture { CakeCompiler.compile(f) }
             report(f, err.contains("型エラー"), "型エラーになるはず: ${err.ifEmpty { "エラーなし" }}")
         } else {
-            val (iOut, iErr) = capture { CakeRuntime(f.absoluteFile.parentFile).runFile(f) }
-            val (cOut, cErr) = capture { CakeCompiler.compile(f).run(CakeRuntime(f.absoluteFile.parentFile)) }
+            val (iOut, iErr, iWarn) = capture { CakeRuntime(f.absoluteFile.parentFile).runFile(f) }
+            val (cOut, cErr, cWarn) = capture { CakeCompiler.compile(f).run(CakeRuntime(f.absoluteFile.parentFile)) }
             fun norm(e: String) = e.lineSequence().first().replace(f.absolutePath, f.name).replace(f.path, f.name).replace(Regex("<PRELUDE ([^>]*)>"), "$1")
-            val expected = if (f.name.endsWith("_parseerror.cake")) f.useLines { it.first() }.removePrefix("//").trim() else null
+            val first = f.useLines { it.first() }.removePrefix("//").trim()
+            val expected = if (f.name.endsWith("_parseerror.cake")) first else null
             val asExpected = expected == null || (iErr.startsWith("CakeError: ") && iErr.contains("パースエラー: $expected"))
-            report(f, iOut == cOut && norm(iErr) == norm(cErr) && asExpected,
-                (if (asExpected) "" else "\n  期待するエラー: $expected") + "\n  インタプリタ: $iOut ${norm(iErr)}\n  コンパイル版: $cOut ${norm(cErr)}")
+            val warnings = listOf(iWarn, cWarn).map { w -> w.lines().filter { it.startsWith("警告: ") } }
+            val warnOk = if (f.name.endsWith("_warning.cake")) norm(iWarn) == norm(cWarn) && warnings.all { w -> w.any { first in it } } else warnings.all { it.isEmpty() }
+            report(f, iOut == cOut && norm(iErr) == norm(cErr) && asExpected && warnOk,
+                (if (asExpected) "" else "\n  期待するエラー: $expected") + (if (warnOk) "" else "\n  警告: $warnings") + "\n  インタプリタ: $iOut ${norm(iErr)}\n  コンパイル版: $cOut ${norm(cErr)}")
         }
         if (ok) pass++ else fail++
     }
@@ -39,16 +43,21 @@ private fun report(f: File, ok: Boolean, detail: String): Boolean {
     return ok
 }
 
-private fun capture(block: () -> Any?): Pair<String, String> {
+/** 標準出力、エラー、標準エラー出力 */
+private fun capture(block: () -> Any?): Triple<String, String, String> {
     val old = System.out
+    val oldErr = System.err
     val buf = ByteArrayOutputStream()
+    val errBuf = ByteArrayOutputStream()
     System.setOut(PrintStream(buf, true, "UTF-8"))
+    System.setErr(PrintStream(errBuf, true, "UTF-8"))
     val err = try {
         block(); ""
     } catch (e: Throwable) {
         "${e.javaClass.simpleName}: ${e.message}"
     } finally {
         System.setOut(old)
+        System.setErr(oldErr)
     }
-    return buf.toString("UTF-8") to err
+    return Triple(buf.toString("UTF-8"), err, errBuf.toString("UTF-8"))
 }

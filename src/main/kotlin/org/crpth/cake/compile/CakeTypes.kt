@@ -135,6 +135,7 @@ class StringSourceSet(
 /** 型検査をしてからファイルを実行する */
 fun CakeRuntime.checkAndRunFile(file: File): Any {
     CakeTypeChecker(scope.localNames().toSet(), this).check(CakeLinker.collect(FileSourceSet(file)))
+    warnings = false // 型検査で出している
     return runFile(file)
 }
 
@@ -142,5 +143,6 @@ fun CakeRuntime.checkAndRunFile(file: File): Any {
 fun CakeRuntime.checkAndRunSource(text: String, name: String = "<string>"): Any {
     val program = CakeLinker.collect(StringSourceSet(name, text, baseDir))
     CakeTypeChecker(scope.localNames().toSet(), this).check(program)
+    warnings = false
     return program.files[0].ast.evalAt(this)
 }

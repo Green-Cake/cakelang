@@ -91,6 +91,18 @@ class CakeRuntime(
 
     /** out と outln の書き先。null なら標準出力 */
     var output: ((String) -> Unit)? = null
+
+    /** false なら警告を出さない（型検査で出したあとなど）*/
+    var warnings = true
+    private val warned = HashSet<String>()
+
+    /** 警告を1度だけ出す */
+    fun warn(message: String, pos: SourcePos?) {
+        val s = if (pos != null) "警告: $pos: $message" else "警告: $message"
+        if (!warnings || !synchronized(warned) { warned.add(s) }) return
+        output?.invoke(s + "\n") ?: System.err.println(s)
+    }
+
     private fun write(s: String) { output?.invoke(s) ?: print(s) }
     private fun writeLine(s: String) { output?.invoke(s + "\n") ?: println(s) }
 

@@ -9,7 +9,8 @@ import org.crpth.cake.func.CakeFunction
  *
  *   a + b → Add（b ~ a$add）      a - b → Sub    a * b → Mul    a / b → Div
  *   -a    → Neg（a$neg）
- *   a = b → Eq（b ~ a$eq。なければフィールドどうしを比べる）
+ *   a = b → Eq（b ~ a$eq。なければフィールドどうしを比べる）。Java の equals にもなる
+ *   hashCode → Hash（a$hash）
  *   a * 数、数 * a → Scale（数 ~ a$scale）    a / 数 → Scale（数 ~ a$unscale）
  */
 object Operators {
@@ -18,7 +19,13 @@ object Operators {
     const val FILE = "operators"
 
     /** 演算子の trait と、そのメンバー */
-    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq")
+    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq", "Hash" to "hash")
+
+    /** @AutoHash: パーサーが、autoHash を呼ぶ Hash の実装に直す */
+    const val AUTO_HASH = "AutoHash"
+    const val AUTO_HASH_BODY = "impl let hash: { self | (self, Self) ~ org.crpth.cake.node.Operators.autoHash }"
+
+    const val NO_HASH = "Eq を実装していますが、Hash がありません。@Hash { impl let hash: … } か @AutoHash を足してください（ないと hashCode がどの値も 0 になり、distinct や HashMap が遅くなります）"
     val BINARY = mapOf("+" to "Add", "-" to "Sub", "*" to "Mul", "/" to "Div")
 
     /** 値 v の型が trait を実装しているか */
@@ -43,9 +50,30 @@ object Operators {
     }
 
     /** Eq を実装した型の値 l と、r が等しいか。実装していなければ null */
-    fun equal(l: Any, r: Any): Boolean? =
+    fun equal(l: Any, r: Any?): Boolean? =
         if (l !is CakeObject || !implements(l, "Eq")) null
         else r is CakeObject && implements(r, "Eq") && (l.type.isA(r.type) || r.type.isA(l.type)) && call(l, "eq", r) == true
+
+    /** Hash を実装した型の値のハッシュ値。Eq だけなら、等しい値で違う数にならないように 0。どちらもなければ null */
+    fun hash(v: CakeObject): Int? = when {
+        implements(v, "Hash") -> call(v, "hash").let { it as? Int ?: throw RuntimeException("${v.type.label} の hash は Int を返してください: $it") }
+        implements(v, "Eq") -> 0
+        else -> null
+    }
+
+    /** @AutoHash の中身: @AutoHash を書いた型 type のフィールドだけを使う（継承した型の値が、親の値と等しいこともあるため）*/
+    @JvmStatic fun autoHash(v: Any, type: Any): Int {
+        val fields = (v as CakeObject).type.fields
+        return (type as org.crpth.cake.type.CakeTypeObject).fields.fold(1) { h, f -> 31 * h + hashOf(v.cakeField(fields.indexOfFirst { it.name == f.name })) }
+    }
+
+    /** = で等しい値どうしが同じ数になるハッシュ値（1 と 1.0、0.0 と -0.0 は等しい）。Seq は要素から計算する */
+    private fun hashOf(v: Any?): Int = when (v) {
+        is Number -> if (v is Int || v is Long || v is Short || v is Byte || v is Float || v is Double) (v.toDouble() + 0.0).hashCode() else v.hashCode()
+        is CakeObject -> v.hashCode()
+        is org.crpth.cake.ISeq -> v.fold(1) { h, x -> 31 * h + hashOf(x) }
+        else -> v.hashCode()
+    }
 
     /** Show を実装した型の値の文字列。実装していなければ null */
     fun show(v: CakeObject): String? = if (implements(v, "Show")) call(v, "show").toString() else null

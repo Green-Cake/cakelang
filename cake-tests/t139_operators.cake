@@ -25,6 +25,7 @@ let Ratio: [n@Int, d@Int] {
     @Mul { impl let mul: { o, self | ($n * o$n, $d * o$d) ~ Ratio } }
     @Div { impl let div: { o, self | ($n * o$d, $d * o$n) ~ Ratio } }
     @Eq { impl let eq: { o, self | $n * o$d = o$n * $d } }
+    @Hash { impl let hash: { self | ($n * 1.0 / $d)$hashCode } }
     @Show { impl let show: { self | $n + "/" + $d } }
 }
 let half: (1, 2) ~ Ratio

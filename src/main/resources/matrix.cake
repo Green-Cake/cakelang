@@ -103,11 +103,14 @@ let Matrix: [rows@Int, cols@Int, values@Seq<Double>] {
 
     @Add { impl let add: { o, self | (o, "足し算", { x@Double, y@Double | x + y }) ~ self$zipWith } }
     @Sub { impl let sub: { o, self | (o, "引き算", { x@Double, y@Double | x - y }) ~ self$zipWith } }
-    @Eq { impl let eq: { o, self |
-        let a@Seq<Double>: self$values
-        let b@Seq<Double>: o$values
-        (self$rows = o$rows) && (self$cols = o$cols) && ({ k | (a#k) = (b#k) } ~ (0..<a$size)$all)
-    } }
+    @Eq {
+        impl let eq: { o, self |
+            let a@Seq<Double>: self$values
+            let b@Seq<Double>: o$values
+            (self$rows = o$rows) && (self$cols = o$cols) && ({ k | (a#k) = (b#k) } ~ (0..<a$size)$all)
+        }
+    }
+    @AutoHash
     @Neg { impl let neg: { self | self$map { x | 0.0 - x } } }
     @Scale {
         impl let scale: { k, self | self$map { x | x * k } }

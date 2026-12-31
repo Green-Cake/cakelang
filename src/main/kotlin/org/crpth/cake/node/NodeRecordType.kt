@@ -96,6 +96,9 @@ private class NodeInheritPrepare(private val type: CakeTypeObject) : INode {
     }
 }
 
+/** 本体の中の @Eq */
+fun NodeBlock.eqBlock(): INode? = children.firstOrNull { it is NodeImpl && (it.trait as? NodeVar)?.name == "Eq" }
+
 /** 本体の後に: 上書きと、Java のメソッドの実装を検査する */
 private class NodeInheritCheck(private val type: CakeTypeObject) : INode {
     override fun eval(runtime: CakeRuntime): Any {
@@ -107,6 +110,12 @@ private class NodeInheritCheck(private val type: CakeTypeObject) : INode {
         for (d in decls) if (!d.impl && (p?.hasMember(d.name) == true || d.name in javaNames)) throw RuntimeException("${d.name} は $parent のメンバーなので impl を付けてください")
         for (f in type.fields.take(type.ownCount)) if (p?.hasMember(f.name) == true) throw RuntimeException("フィールド ${f.name} は、$parent のメンバーと名前が重複しています")
         JavaInherit.planFor(type).error?.let { throw RuntimeException(it.second) }
+        // Eq だけで Hash がない（型検査の warnNoHash と同じ）
+        fun CakeTypeObject.has(trait: String) = traits.any { it.source.operators && it.name == trait }
+        if (type.has("Eq")) {
+            p?.initialize()
+            if (type.ancestors().none { it.has("Hash") }) runtime.warn(Operators.NO_HASH, (type.source.body as? NodeBlock)?.eqBlock()?.pos ?: type.source.pos)
+        }
         return Unit
     }
 }

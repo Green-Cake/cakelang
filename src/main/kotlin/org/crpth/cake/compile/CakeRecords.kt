@@ -50,10 +50,11 @@ import java.util.IdentityHashMap
 
 /** 生成するレコードのクラスの親 */
 abstract class CakeRecord(final override val type: CakeTypeObject) : CakeObject {
-    override fun equals(other: Any?): Boolean =
-        other is CakeRecord && other.type === type && type.fields.indices.all { cakeField(it) == other.cakeField(it) }
+    // Eq と Hash を実装した型なら、その eq と hash を使う。同じ物は、eq にかかわらず等しい（Java の equals の決まり）
+    override fun equals(other: Any?): Boolean = this === other || Operators.equal(this, other) ?:
+        (other is CakeRecord && other.type === type && type.fields.indices.all { cakeField(it) == other.cakeField(it) })
 
-    override fun hashCode(): Int =
+    override fun hashCode(): Int = Operators.hash(this) ?:
         type.fields.indices.fold(System.identityHashCode(type)) { h, i -> 31 * h + cakeField(i).hashCode() }
 
     override fun toString(): String = describe()
@@ -239,6 +240,25 @@ object RecordClassGen {
                 cb.withMethodBody("getType", MethodTypeDesc.of(CD_TYPE), ClassFile.ACC_PUBLIC) { c ->
                     c.aload(0); c.getfield(self, TYPE_FIELD, CD_TYPE); c.areturn()
                 }
+                // Eq と Hash を実装した型なら、その eq と hash。なければ Java の親のもの
+                val bool = java.lang.constant.ConstantDescs.CD_boolean
+                fun viaEq(m: java.lang.reflect.Method, helper: String, box: ClassDesc, unbox: String, type: MethodTypeDesc) {
+                    if (java.lang.reflect.Modifier.isFinal(m.modifiers) || java.lang.reflect.Modifier.isAbstract(m.modifiers)) return
+                    if (JavaInherit.key(m) in javaPlan?.keys.orEmpty()) return // 自分で上書きしている
+                    cb.withMethodBody(m.name, type, ClassFile.ACC_PUBLIC) { c ->
+                        val args = { c.aload(0); if (m.parameterCount == 1) c.aload(1) }
+                        val none = c.newLabel()
+                        args()
+                        c.invokestatic(CD_RT, helper, MethodTypeDesc.of(CD_Object, List(m.parameterCount + 1) { CD_Object }))
+                        c.dup(); c.ifnull(none)
+                        c.checkcast(box); c.invokevirtual(box, unbox, MethodTypeDesc.of(type.returnType())); c.ireturn()
+                        c.labelBinding(none)
+                        c.pop(); args()
+                        c.invokespecial(superDesc, m.name, type); c.ireturn()
+                    }
+                }
+                viaEq(shape.javaParent.getMethod("equals", Any::class.java), "eqOrNull", java.lang.constant.ConstantDescs.CD_Boolean, "booleanValue", MethodTypeDesc.of(bool, CD_Object))
+                viaEq(shape.javaParent.getMethod("hashCode"), "hashOrNull", java.lang.constant.ConstantDescs.CD_Integer, "intValue", MethodTypeDesc.of(CD_int))
             }
 
             // Java のメソッドの実装・上書き: Cake のメンバーに、引数と self を渡す

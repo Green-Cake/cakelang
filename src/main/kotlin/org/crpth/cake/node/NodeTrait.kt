@@ -46,6 +46,9 @@ class NodeTrait(
  */
 class NodeImpl(val trait: INode, val body: NodeBlock, val args: List<TypeExpr> = emptyList()) : INode, HasChildren {
 
+    /** @AutoHash から作った Hash の実装か */
+    var auto = false
+
     override val children: List<INode> get() = listOf(trait, body)
 
     override fun eval(runtime: CakeRuntime): Any {

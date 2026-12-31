@@ -12,7 +12,15 @@ let Mul: trait { let mul@Self -> Self -> Self }      // a * b
 let Div: trait { let div@Self -> Self -> Self }      // a / b
 let Neg: trait { let neg@Self -> Self }              // -a
 
-let Eq: trait { let eq@Self -> Self -> Bool }        // a = b、a != b（なければ、フィールドどうしを比べる）
+// a = b、a != b（なければ、フィールドどうしを比べる）。Java の equals にもなるので、
+// distinct、groupBy、java.util.HashMap のキーなどでも同じ比べ方になる。
+// Hash か AutoHash も一緒に実装すること。なければ警告が出て、hashCode はどの値も 0 になる（正しく動くが、値が多いと遅い）
+let Eq: trait { let eq@Self -> Self -> Bool }
+
+// Java の hashCode。等しい値どうしでは、必ず同じ数にすること。
+// @AutoHash と書くと、すべてのフィールドから計算する Hash の実装をコンパイラが作る
+// （どのフィールドも等しくないと等しくならない eq に使う。一部のフィールドだけを比べる eq などでは、@Hash に自分で書く）
+let Hash: trait { let hash@Self -> Int }
 
 // 数との掛け算と割り算: a * 2 と 2 * a は 2.0 ~ a$scale、a / 2 は 2.0 ~ a$unscale
 let Scale: trait {

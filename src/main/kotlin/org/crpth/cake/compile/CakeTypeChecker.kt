@@ -1058,6 +1058,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             val prev = currentSelf
             currentSelf = def
             prepareInherit(def, body, env)
+            body?.let { announceTraits(def, it, env) }
             try { body?.let { checkNsBody(def.ns, it, env, TTypeValue(TypeEntity.Record(def))) } } finally { currentSelf = prev }
             checkFieldTraits(def)
             warnNoHash(def)
@@ -2531,6 +2532,20 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         }
         for (a in def.abstracts.keys) if (a !in byField && env.vars[a] == null && rec.def.parent?.findMember(a) == null) err(n, "${def.name} の $a が実装されていません")
         return UNIT
+    }
+
+    /**
+     * 本体の @Trait { … } を先に見て、型が trait を実装することを記録する。
+     * ブロックより前に書いたメンバーの中でも、self を trait の値として使えるように。間違いは implBlock が知らせる
+     */
+    private fun announceTraits(def: TRecordDef, body: INode, env: TEnv) {
+        for (n in (body as? NodeBlock)?.children.orEmpty()) if (n is NodeImpl) try {
+            val t = traitOf(prune(infer(n.trait, env))) ?: continue
+            if (def.parent?.ancestors()?.any { t in it.traits } == true) continue
+            traitArgs(def, t, n.args, env, n.trait)
+            if (t !in def.traits) def.traits += t
+        } catch (_: CakeError) {
+        }
     }
 
     /** 型を書いた impl let（impl let get@Self -> Int: …）の型が、trait のメンバーの型に合うか */

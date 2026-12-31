@@ -335,7 +335,8 @@ object RecordClassGen {
                         direct.params.forEachIndexed { j, t -> c.aload(j + 1); ST.ofDesc(t)?.let { c.unboxExact(it) } }
                         c.aload(0)
                         c.invokestatic(direct.owner, "d", direct.desc)
-                        box(c, direct.ret)
+                        if (direct.ret == CD_Object) c.invokestatic(CD_RT, "trampoline", MethodTypeDesc.of(CD_Object, CD_Object)) // d が TailCall を返したとき
+                        else box(c, direct.ret)
                         c.areturn()
                         c.labelBinding(slowPop)
                         c.pop()

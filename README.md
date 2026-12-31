@@ -606,6 +606,7 @@ public class Main {
 | `stats` | 統計量、確率分布、単回帰と重回帰 |
 | `matrix` | 行列、連立方程式、LU / QR / コレスキー / 特異値分解、対称行列の固有値 |
 | `swing` | 画面の部品 |
+| `game` | 2D ゲーム（場面、キー入力、描画、音） |
 
 ```cake
 use `stats`
@@ -624,6 +625,14 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 
 ```powershell
 .\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run apps/studio/main.cake"
+```
+
+### Cake Pon Pon
+
+`game` ライブラリで書いた対戦ゲームです。1 人（強さは 3 段階）でも、2 人でも遊べます。場面は値を書き換えず、`update` で「次の場面」を返します。ソースは [apps/ponpon](apps/ponpon) にあります。
+
+```powershell
+.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run apps/ponpon/main.cake"
 ```
 
 ## 今の制限

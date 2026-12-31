@@ -23,7 +23,21 @@ let Sale: [name@String, off@Int] <- Item[name, off * 10, #("sale")] {
     impl let price: { self | $cost - $off }
 }
 
-let Shape: enum { Circle[r@Double]; Rect[w@Double, h@Double]; Empty }
+let Shape: enum {
+    Circle[r@Double] { impl let corners: 0 }
+    Rect[w@Double, h@Double] { impl let corners: 4; impl let title: { self | "rect " + super$title } }
+    Empty { impl let corners: 0 }
+    let corners@Int
+    let title@Self -> String: { self | "corners: " + self$corners }
+    let grow@Double -> Self -> Self: { k, self | self ~ match { Circle[r] => (r * k) ~ Self.Circle; Rect[w, h] => (w * k, h * k) ~ Self.Rect; Empty => self } }
+    let unitCircle: 1.0 ~ Self.Circle
+    @Priced {
+        impl let price: { self | self$corners * 10 }
+        impl let cheaper: { o, self | (o$price < self$price) ~ if { o } { self } }
+        impl let rate: 0.5
+    }
+    @java.lang.Runnable { impl let run: { self | ("run " + self$title) ~ outln } }
+}
 let area@Shape -> Double: { s | s ~ match {
     Circle[r] => 3.0 * r * r
     Rect[w, h] => w * h

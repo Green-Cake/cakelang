@@ -327,18 +327,29 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val saved = depth
         depth = 0
         val variants = ArrayList<Pair<String, NodeRecordType>>()
+        val members = ArrayList<INode>() // let と @Trait { … }（すべてのバリアントに共通）
+        val start = pos
+        blocks += Block(pos, bodyParams)
+        bodyParams = emptySet()
         while (true) {
             skipSeparators()
             if (peek() == '}') break
             val at = pos
+            if (peek() == '@' || identifier().also { pos = at } in setOf("let", "var")) {
+                members += enumMember()
+                skipWs()
+                val n = peek()
+                if (n != null && n != '\n' && n != ';' && n != '}') fail("予期しない文字 '$n'")
+                continue
+            }
             val name = identifier() ?: fail("バリアントの名前が必要です")
             if (!name[0].isUpperCase()) fail("バリアントの名前は大文字で始めてください: $name")
             if (variants.any { it.first == name }) fail("バリアントの名前が重複しています: $name")
             skipWs()
             val node = when (peek()) {
-                '[' -> (recordType() as NodeRecordType).also { if (it.parent != null) fail("enum のバリアントは継承できません") }
+                '[' -> (recordType(variant = true) as NodeRecordType).also { if (it.parent != null) fail("enum のバリアントは継承できません") }
                 // フィールドの並び（リスト）はレコードのクラスのキーなので、バリアントごとに別のものにする
-                '{' -> NodeRecordType(ArrayList(), namespaceBody())
+                '{' -> NodeRecordType(ArrayList(), typeBody(emptySet(), true))
                 else -> NodeRecordType(ArrayList(), null)
             }
             node.pos = locate(at)
@@ -347,9 +358,51 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             val n = peek()
             if (n != null && n != '\n' && n != ';' && n != '}') fail("予期しない文字 '$n'")
         }
+        blocks.removeAt(blocks.size - 1)
         pos++ // '}'
         depth = saved
-        return NodeEnum(variants)
+        if (members.isEmpty()) {
+            for ((_, v) in variants) (v.body as? NodeBlock)?.children?.firstOrNull { it is NodeVarDecl && it.impl }
+                ?.let { throw CakeError("パースエラー: impl let ${(it as NodeVarDecl).name}: 実装するメンバーが enum の本体にありません", it.pos) }
+            return NodeEnum(variants)
+        }
+        members.firstOrNull { m -> m is NodeVarDecl && variants.any { it.first == m.name } }
+            ?.let { throw CakeError("パースエラー: ${(it as NodeVarDecl).name} は、バリアントと名前が重複しています", it.pos) }
+        val body = NodeBlock(members.filter { it !is NodeAbstractMember }).also { it.pos = locate(start) }
+        val base = NodeRecordType(ArrayList(), body).also { it.pos = locate(start) }
+        return NodeEnum(variants, emptyList(), base, members.filterIsInstance<NodeAbstractMember>())
+    }
+
+    /** enum の本体の let と @Trait { … }。値のない let m@型 は、バリアントが impl let で実装する */
+    private fun enumMember(): INode {
+        val savedTrait = inTrait
+        val savedImpl = inImpl
+        inTrait = true
+        inImpl = false
+        fieldCtx += emptySet<String>() to locals.size
+        superCtx += false
+        return try { statement() } finally {
+            fieldCtx.removeAt(fieldCtx.size - 1)
+            superCtx.removeAt(superCtx.size - 1)
+            inTrait = savedTrait
+            inImpl = savedImpl
+        }
+    }
+
+    /** レコード型の本体 { … }。overrides … 親（か enum）のメンバーを impl let で上書きできるか */
+    private fun typeBody(fields: Set<String>, overrides: Boolean): NodeBlock {
+        fieldCtx += fields to locals.size
+        val savedTrait = inTrait
+        val savedImpl = inImpl
+        inTrait = false
+        inImpl = overrides
+        superCtx += overrides
+        return try { namespaceBody() } finally {
+            fieldCtx.removeAt(fieldCtx.size - 1)
+            superCtx.removeAt(superCtx.size - 1)
+            inTrait = savedTrait
+            inImpl = savedImpl
+        }
     }
 
     /** match { パターン => 式 … } */
@@ -1214,7 +1267,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
     // primary = ... | '[' フィールド (',' フィールド)* ']'
     // フィールド = ('impl' '<' trait '>')? NAME '@' 型
-    private fun recordType(): INode {
+    private fun recordType(variant: Boolean = false): INode {
         pos++ // '['
         depth++ // 角括弧の中は改行を許可
         val fields = mutableListOf<Pair<String, INode>>()
@@ -1259,20 +1312,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val parent = if (src.startsWith("<-", pos)) parentRef(fields.map { it.first }) else null
         if (empty && parent == null) fail("フィールド名が必要です")
         skipWs()
-        val body = if (peek() == '{') {
-            fieldCtx += fields.map { it.first }.toSet() to locals.size
-            val savedTrait = inTrait
-            val savedImpl = inImpl
-            inTrait = false
-            inImpl = parent != null // 親のメンバーを impl let で上書きする
-            superCtx += parent != null
-            try { namespaceBody() } finally {
-                fieldCtx.removeAt(fieldCtx.size - 1)
-                superCtx.removeAt(superCtx.size - 1)
-                inTrait = savedTrait
-                inImpl = savedImpl
-            }
-        } else null
+        val body = if (peek() == '{') typeBody(fields.map { it.first }.toSet(), variant || parent != null) else null
         body?.children?.filterIsInstance<NodeImpl>()?.filter { (it.trait as? NodeVar)?.name == "Hash" }?.let { hs ->
             if (hs.size > 1 && hs.any { it.auto }) fail(if (hs.all { it.auto }) "AutoHash を2回書いています" else "Hash と AutoHash は、どちらか片方だけを実装してください")
         }

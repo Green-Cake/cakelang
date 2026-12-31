@@ -70,6 +70,7 @@ class NodeDollar(val target: INode?, val name: String, val typeArgNodes: List<IN
     private fun superType(runtime: CakeRuntime): CakeTypeObject {
         val owner = runtime.scope.find("Self")?.getValue() as? CakeTypeObject
         if (owner == null || !owner.inherits) throw RuntimeException("super は、親のある型の本体の中でのみ使えます")
+        if (owner.parentType?.abstracts?.contains(name) == true) throw RuntimeException("Super の $name には実装がありません")
         return owner.parentType?.takeIf { p -> p.hasField(name) || p.hasMember(name) || org.crpth.cake.CakeSeq.Type.defaultFor(p, name) != null } ?: owner
     }
 

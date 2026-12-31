@@ -22,6 +22,8 @@ open class CakeTypeObject(
     /** <- で継承した親（Cake の型か、Java のクラスのどちらか）*/
     val parentType: CakeTypeObject? = null,
     val javaParent: Class<*>? = null,
+    /** enum の共通のメンバーを持つ型なら、その enum（本体の Self は enum になる）*/
+    val baseOf: CakeEnum? = null,
 ) : CakeType, CakeFunction {
 
     override val clazz: Class<*> get() = this::class.java
@@ -36,6 +38,9 @@ open class CakeTypeObject(
 
     /** trait のメンバーの値（名前 → 関数）。JVM の interface のメソッドから引く */
     val traitMembers = HashMap<String, Any>()
+
+    /** baseOf のある型の、バリアントが実装するメンバー */
+    val abstracts = LinkedHashSet<String>()
 
     /** @Trait の impl let の型（trait に書いたもの）。上書きするときに使う */
     val memberTypes = HashMap<String, org.crpth.cake.compile.TypeExpr>()
@@ -81,12 +86,12 @@ open class CakeTypeObject(
 
     fun implements(t: CakeTrait): Boolean = ancestors().any { it.initialize(); t in it.traits }
 
-    fun isProperty(name: String): Boolean = ancestors().any { name in it.properties }
+    fun isProperty(name: String): Boolean = ancestors().any { name in it.properties } && !hasField(name)
 
     /** 本体（@Trait { … } を含む）がまだ実行されていなければ実行する */
     fun initialize() { runtime?.let { ns.find(it, "Self") } }
 
-    fun hasMember(name: String): Boolean = runtime?.let { ns.find(it, name) } != null
+    fun hasMember(name: String): Boolean = runtime?.let { ns.find(it, name) } != null || name in abstracts
 
     /** メンバー name（上書きしたものを優先し、なければ親のもの）*/
     fun member(name: String): Any =
@@ -101,9 +106,9 @@ open class CakeTypeObject(
         return runtime?.let { ns.find(it, name) } ?: throw RuntimeException("$label に trait のメンバー $name がありません")
     }
 
-    protected val ns: CakeNamespace = CakeNamespace({ name ?: "<anonymous>" }, declScope, self = this).also { ns ->
+    protected val ns: CakeNamespace = CakeNamespace({ name ?: "<anonymous>" }, declScope, self = baseOf ?: this).also { ns ->
         ns.parentNs = parentType?.ns
-        (parentType ?: javaParent?.let { CakeRuntime.wrapperOf(it) })?.let {
+        (parentType?.let { it.baseOf ?: it } ?: javaParent?.let { CakeRuntime.wrapperOf(it) })?.let {
             ns.scope.declare("Super", org.crpth.cake.Variable(false, CakeRuntime.typeOf(it), it))
         }
         ns.validate = { names ->
@@ -146,6 +151,7 @@ open class CakeTypeObject(
     /** 自分のフィールドの値から、継承したものも含めたすべてのフィールドの値を求める */
     internal fun expand(own: List<Any>): List<Any> {
         val p = parentType ?: return own
+        if (p.baseOf != null) return own // enum の共通の型にはフィールドがない
         val args = parentArgs(own)
         if (args.size != p.ownCount) throw RuntimeException("${p.label} のフィールドは ${p.ownCount} 個ですが、引数が ${args.size} 個あります")
         val all = p.expand(args.indices.map { p.fit(it, args[it]) })

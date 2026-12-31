@@ -8,6 +8,7 @@ import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.func.SelfChained
 import org.crpth.cake.func.TailForwarder
 import org.crpth.cake.func.selfChainLength
+import org.crpth.cake.type.CakeEnum
 import org.crpth.cake.type.CakeTypeObject
 import org.crpth.cake.CakeSeq
 import org.crpth.cake.type.CakeType
@@ -42,9 +43,10 @@ class NodeMember(val target: INode, val name: String, val typeArgNodes: List<INo
         val t = target.evalAt(runtime)
         val m = resolveMember(runtime, t, name, typeArgNodes?.let { evalTypeArgs(it, runtime) })
         // U.m に、m を上書きしたサブタイプの値を渡すと、上書きした方を呼ぶ（u$m と同じ）
-        if (t is CakeTypeObject && t.enumOf == null && m is CakeFunction && m !is CakeNativeMethod && !t.hasField(name)) {
+        val owner = if (t is CakeEnum) t.base?.takeIf { name !in t.variants } else (t as? CakeTypeObject)?.takeIf { it.enumOf == null }
+        if (owner != null && m is CakeFunction && m !is CakeNativeMethod && m !is VirtualMember && !owner.hasField(name)) {
             val n = selfChainLength(m)
-            if (n >= 1) return VirtualMember(m, t, name, n)
+            if (n >= 1) return VirtualMember(m, owner, name, n)
         }
         return m
     }
@@ -53,13 +55,14 @@ class NodeMember(val target: INode, val name: String, val typeArgNodes: List<INo
 
 /** 型 owner のメソッド name。最後に受け取る self の型が上書きしていれば、それを呼ぶ */
 class VirtualMember(
-    private val f: CakeFunction, private val owner: CakeTypeObject, private val name: String,
+    /** null なら、値のない let（バリアントが必ず実装する）*/
+    private val f: CakeFunction?, private val owner: CakeTypeObject, private val name: String,
     override val selfChain: Int, private val got: List<Any> = emptyList(),
 ) : TailForwarder(), SelfChained {
     override fun runTail(arg: Any): Any {
         if (selfChain > 1) return VirtualMember(f, owner, name, selfChain - 1, got + arg)
         val t = (arg as? CakeObject)?.type
-        var cur: Any = if (t != null && t !== owner && t.isA(owner)) t.member(name) else f
+        var cur: Any = if (t != null && t !== owner && t.isA(owner)) t.member(name) else f ?: throw RuntimeException("${owner.label} の $name には ${owner.label} の値が必要です（渡された値: $arg）")
         for (a in got) cur = (cur as CakeFunction).run(a)
         return (cur as? CakeFunction ?: throw RuntimeException("関数ではありません: $cur")).runTail(arg)
     }

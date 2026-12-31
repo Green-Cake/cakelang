@@ -11,15 +11,26 @@ import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.type.CakeEnum
 import org.crpth.cake.type.CakeTypeObject
 
-/** enum { Variant[fields] { body } … }。typeParams は let Maybe<T!> の T */
-class NodeEnum(val variants: List<Pair<String, NodeRecordType>>, val typeParams: List<String> = emptyList()) : INode, HasChildren {
+/**
+ * enum { Variant[fields] { body } …; let m: …; let a@型; @Trait { … } }。typeParams は let Maybe<T!> の T
+ *   base      … 共通のメンバーを持つ、フィールドのない型。すべてのバリアントがこれを継承する（メンバーがなければ null）
+ *   abstracts … 値のない let。バリアントが impl let で実装する
+ */
+class NodeEnum(
+    val variants: List<Pair<String, NodeRecordType>>, val typeParams: List<String> = emptyList(),
+    val base: NodeRecordType? = null, val abstracts: List<NodeAbstractMember> = emptyList(),
+) : INode, HasChildren {
 
-    override val children: List<INode> get() = variants.map { it.second }
+    override val children: List<INode> get() = variants.map { it.second } + listOfNotNull(base)
 
     /** let で付けた名前（フィールドの型から自身を参照するため）*/
     var selfName: String? = null
 
-    fun withTypeParams(ps: List<String>) = NodeEnum(variants, ps).also { it.pos = pos; it.selfName = selfName }
+    fun withTypeParams(ps: List<String>) = NodeEnum(variants, ps, base, abstracts).also { it.pos = pos; it.selfName = selfName }
+
+    /** 本体をコンパイル済みのものに差し替える */
+    fun compiled(f: (NodeRecordType) -> NodeRecordType) =
+        NodeEnum(variants.map { (n, v) -> n to f(v) }, typeParams, base?.let(f), abstracts).also { it.pos = pos; it.selfName = selfName }
 
     override fun eval(runtime: CakeRuntime): Any {
         val e = CakeEnum(runtime.scope, this)
@@ -29,7 +40,8 @@ class NodeEnum(val variants: List<Pair<String, NodeRecordType>>, val typeParams:
             runtime.scope = Scope(saved).also { it.declare(nm, Variable(false, CakeRuntime.typeOf(e), e)) }
         }
         try {
-            for ((name, node) in variants) e.addVariant(name, node.evalAt(runtime) as CakeTypeObject)
+            base?.let { e.setBase(it.enumBase(runtime, e, abstracts)) }
+            for ((name, node) in variants) e.addVariant(name, node.variantOf(runtime, e.base))
         } finally {
             runtime.scope = saved
         }

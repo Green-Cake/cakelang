@@ -96,7 +96,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
                 val vi = p.index[d.node!!]!!
                 val vc = "$cls\$$v"
                 if (used.add(vc.lowercase())) { names[vi] = vc; paths[vi] = "$path.$v"; inner[vc] = cls to v }
-            }; null }
+            }; e.def.base?.ns }
             is TypeEntity.Trait -> { interfaces += cls; null }
             else -> (t as TNs).ns.also { spaces += Triple(cls, path, it) }
         }
@@ -335,9 +335,29 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
         val cls = CakeCompiler.enumIfaceName(entry, i, p)
         val def = checker.enumDefs[n] ?: return
         innerClasses(cb, cls)
-        cb.with(SignatureAttribute.of(ClassSignature.parseFrom(declareClass(def.params) + "Ljava/lang/Object;")))
+        val base = def.base
+        val self = Ctx(TEnum(def, def.params), base?.let(::traitSubst).orEmpty(), def.params)
+        val supers = base?.let { b -> (b.traits.filter { it.node != null && it.node in p.index }.map { self.of(TTrait(it, b.traitArgs[it] ?: it.params.map { TDyn })).sig } +
+            b.javaIfaces.map { javaSig(b, it, self) }).distinct() }.orEmpty()
+        cb.with(SignatureAttribute.of(ClassSignature.parseFrom(declareClass(def.params) + "Ljava/lang/Object;" + supers.joinToString(""))))
         val path = paths[i] ?: return
         val ms = Methods(cb, true)
+        // 共通のメンバー: 値のバリアントの実装を呼ぶ default メソッド。self を受け取らないものは static
+        val plan = base?.javaPlan?.overrides.orEmpty().map { it.first }.toSet()
+        for ((m, b) in base?.ns?.members.orEmpty()) {
+            if (m == "Self" || !isValue(b) || m in plan) continue
+            fun ctx() = Ctx(TEnum(def, def.params), traitSubst(base!!), def.params)
+            when {
+                b.overload -> for (cand in b.cands) {
+                    val s = cand.scheme ?: continue
+                    val k = (cand.decl.init as? NodeFunction)?.let(CakeLinker::selfChainOf) ?: 0
+                    if (k >= 1) ms.member(m, s.ty, k, ctx(), cand.decl) else ms.static(m, "$path.$m", Binding(s, false, decl = cand.decl))
+                }
+                base!!.isPropertyHere(m) -> property(ms, m, b, ctx())
+                b.selfChain >= 1 -> ms.member(m, b.scheme.ty, b.selfChain, ctx(), b.decl)
+                else -> ms.static(m, "$path.$m", b)
+            }
+        }
         // フィールドのないバリアント: Shape.Empty()
         for ((v, d) in def.variants) if (d.fields.isEmpty()) {
             val ctx = Ctx(null, emptyMap(), emptyList())
@@ -350,16 +370,25 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
         }
     }
 
+    private fun traitSubst(def: TRecordDef): Map<TParam, Ty> = def.traits.flatMap { t -> t.params.zip(def.traitArgs[t] ?: t.params.map { TDyn }) }.toMap()
+
+    /** 型 def が継承・実装した Java の型（@Comparator<String> のように書いた型引数を付ける）*/
+    private fun javaSig(def: TRecordDef, c: Class<*>, ctx: Ctx): String {
+        val args = def.javaArgs[c].orEmpty()
+        val d = c.descriptorString()
+        return if (args.isEmpty() || args.size != c.typeParameters.size) d else d.dropLast(1) + args.joinToString("", "<", ">") { ctx.of(it).boxedSig } + ";"
+    }
+
     /** レコードのクラスに足すもの（RecordClassGen が呼ぶ）*/
     inner class Record(private val i: Int, private val def: TRecordDef) {
         private val cls = CakeLinker.recordClassName(entry, i, p)
         private val self = ClassDesc.of(cls)
-        private fun ctx() = Ctx(TRec(def, def.params), traitSubst(), def.params)
-        private fun traitSubst(): Map<TParam, Ty> = def.traits.flatMap { t -> t.params.zip(def.traitArgs[t] ?: t.params.map { TDyn }) }.toMap()
+        private fun ctx() = Ctx(TRec(def, def.params), traitSubst(def), def.params)
 
         fun generate(cb: ClassBuilder, shape: RecordShape, superDesc: ClassDesc, ifaces: List<ClassDesc>, javaMethods: Set<String>) {
             innerClasses(cb, cls)
             cb.with(SignatureAttribute.of(ClassSignature.parseFrom(classSignature(superDesc, ifaces))))
+            if (def.baseOf != null) return // enum の共通の型: メンバーは enum の interface にある
             val ms = Methods(cb, false)
             constructor(cb, ms, shape)
 
@@ -383,6 +412,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             val traitOf = def.traits.filter { it.node != null && it.node in p.index }.flatMap { t -> t.dispatchMembers().map { it.first to t } }.groupBy({ it.first }, { it.second })
             for ((m, b) in def.ns.members) {
                 if (m == "Self" || m == "Super" || !isValue(b) || m in plan) continue
+                if (def.parent?.let { it.baseOf != null && m in it.ns.members } == true) continue // enum の共通のメンバーは、interface のメソッドを使う
                 if (b.overload) {
                     for (cand in b.cands) {
                         val s = cand.scheme ?: continue
@@ -396,7 +426,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
                 val ts = traitOf[m].orEmpty()
                 if (ts.size == 1 && ts[0].let { t -> t.isProperty(m) || t.ns.members[m]?.let { tb -> split(tb.scheme.ty, selfArity(tb.scheme.ty, tb.selfChain)).let { (ps, r) -> ps.dropLast(1).none(::mentionsSelf) && !mentionsSelf(r) } } == true }) continue
                 when {
-                    ts.any { it.isProperty(m) } -> property(ms, m, b, ctx())
+                    ts.any { it.isProperty(m) } || def.ancestors().any { it.isPropertyHere(m) } -> property(ms, m, b, ctx())
                     b.selfChain >= 1 -> ms.member(m, b.scheme.ty, b.selfChain, ctx(), b.decl)
                     else -> paths[i]?.let { ms.static(m, "$it.$m", b) }
                 }
@@ -410,12 +440,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             def.parent?.let { put(ctx.of(TRec(it, def.parentArgs))) }
             def.enumOf?.let { put(ctx.of(TEnum(it, def.params))) }
             for (t in def.traits) if (t.node != null) put(ctx.of(TTrait(t, def.traitArgs[t] ?: t.params.map { TDyn })))
-            for (c in def.javaIfaces + listOfNotNull(def.javaParent)) {
-                val args = def.javaArgs[c].orEmpty()
-                val d = ClassDesc.ofDescriptor(c.descriptorString())
-                if (args.isNotEmpty() && args.size == c.typeParameters.size)
-                    known[d] = d.descriptorString().dropLast(1) + args.joinToString("", "<", ">") { ctx.of(it).boxedSig } + ";"
-            }
+            for (c in def.javaIfaces + listOfNotNull(def.javaParent)) known[ClassDesc.ofDescriptor(c.descriptorString())] = javaSig(def, c, ctx)
             return declareClass(def.params) + (listOf(superDesc) + ifaces).joinToString("") { known[it] ?: it.descriptorString() }
         }
 

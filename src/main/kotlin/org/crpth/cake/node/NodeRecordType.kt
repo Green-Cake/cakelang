@@ -5,6 +5,7 @@ import org.crpth.cake.CakeRuntime
 import org.crpth.cake.JavaInherit
 import org.crpth.cake.compile.TypeExpr
 import org.crpth.cake.type.CakeType
+import org.crpth.cake.type.CakeEnum
 import org.crpth.cake.type.CakeTypeObject
 
 /**
@@ -21,21 +22,42 @@ class NodeRecordType(
     val parent: ParentRef? = null,
 ) : INode {
 
-    override fun eval(runtime: CakeRuntime): Any {
+    override fun eval(runtime: CakeRuntime): Any = make(runtime, null)
+
+    private fun make(runtime: CakeRuntime, enumBase: CakeTypeObject?): CakeTypeObject {
         val own = fields.map { (name, typeNode) ->
             val t = typeNode.evalAt(runtime)
             CakeField(name, t as? CakeType
                 ?: throw RuntimeException("フィールド '$name' の型指定が型ではありません: $t"))
         }
-        val type = if (parent == null) CakeTypeObject(own, runtime.scope, this) else inherit(own, parent, runtime)
+        return prepare(if (parent == null) CakeTypeObject(own, runtime.scope, this, parentType = enumBase) else inherit(own, parent, runtime), runtime)
+    }
+
+    /** 本体を、型の namespace が初めて使われたときに実行するように加える */
+    private fun prepare(type: CakeTypeObject, runtime: CakeRuntime): CakeTypeObject {
         type.runtime = runtime
         val ns = type.namespace(runtime)
         val written = body == null || body is NodeBlock // コンパイル済みなら、型検査が済んでいる
-        if (written && parent != null) ns.add(NodeInheritPrepare(type))
+        val inherits = type.inherits
+        if (written && inherits) ns.add(NodeInheritPrepare(type))
         if (body != null) ns.add(body)
         if (impls.isNotEmpty()) ns.add(NodeFieldImpls(impls).also { it.pos = pos }) // 本体のあとに
-        if (written && (parent != null || (body as? NodeBlock)?.children.orEmpty().any { it is NodeImpl })) ns.add(NodeInheritCheck(type).also { it.pos = pos })
+        if (type.parentType?.baseOf != null) ns.add(NodeVariantCheck(type).also { it.pos = pos })
+        if (written && (inherits || (body as? NodeBlock)?.children.orEmpty().any { it is NodeImpl })) ns.add(NodeInheritCheck(type).also { it.pos = pos })
         return type
+    }
+
+    /** enum のバリアントの型。base … enum の共通のメンバーを持つ型 */
+    fun variantOf(runtime: CakeRuntime, base: CakeTypeObject?): CakeTypeObject =
+        object : INode {
+            override fun eval(runtime: CakeRuntime): Any = make(runtime, base)
+        }.also { it.pos = pos }.evalAt(runtime) as CakeTypeObject
+
+    /** enum の共通のメンバーを持つ型 */
+    fun enumBase(runtime: CakeRuntime, e: CakeEnum, abstracts: List<NodeAbstractMember>): CakeTypeObject {
+        val type = CakeTypeObject(emptyList(), runtime.scope, this, baseOf = e)
+        for (a in abstracts) type.declareAbstract(a.name, a.type, type.namespace(runtime).scope)
+        return prepare(type, runtime)
     }
 
     private fun inherit(own: List<CakeField>, p: ParentRef, runtime: CakeRuntime): CakeTypeObject {
@@ -96,6 +118,29 @@ private class NodeInheritPrepare(private val type: CakeTypeObject) : INode {
     }
 }
 
+/** enum のメンバー name（値のない let か、@Trait に書かなかったもの）は、バリアントが実装する */
+fun CakeTypeObject.declareAbstract(name: String, type: TypeExpr, scope: org.crpth.cake.Scope) {
+    abstracts += name
+    memberTypes[name] = type
+    if (isTraitProperty(type)) { properties += name; return }
+    // E.m と、本体の中の m は、値のバリアントの実装を呼ぶ
+    val n = selfChainOfType(type)
+    if (n >= 1) VirtualMember(null, this, name, n).let { scope.declare(name, org.crpth.cake.Variable(false, CakeRuntime.typeOf(it), it)) }
+}
+
+/** enum のバリアントの本体の後に: enum の値のない let をすべて実装したか調べ、let x@Int? のような値を Maybe に包む */
+private class NodeVariantCheck(private val type: CakeTypeObject) : INode {
+    override fun eval(runtime: CakeRuntime): Any {
+        val base = type.parentType!!
+        base.initialize()
+        val scope = runtime.scope
+        for (a in base.abstracts) if (scope.findLocal(a) == null && a !in type.traitMembers)
+            throw RuntimeException("${type.label}: ${base.label} の $a が実装されていません")
+        boxProperties(runtime, scope, base.memberTypes.filterKeys { it in base.properties })
+        return Unit
+    }
+}
+
 /** 本体の中の @Eq */
 fun NodeBlock.eqBlock(): INode? = children.firstOrNull { it is NodeImpl && (it.trait as? NodeVar)?.name == "Eq" }
 
@@ -108,7 +153,7 @@ private class NodeInheritCheck(private val type: CakeTypeObject) : INode {
         val javaNames = type.javaBase?.let { c -> JavaInherit.methods(c).map { it.name }.toSet() }.orEmpty()
         val parent = p?.label ?: type.javaParent?.simpleName
         for (d in decls) if (!d.impl && (p?.hasMember(d.name) == true || d.name in javaNames)) throw RuntimeException("${d.name} は $parent のメンバーなので impl を付けてください")
-        for (f in type.fields.take(type.ownCount)) if (p?.hasMember(f.name) == true) throw RuntimeException("フィールド ${f.name} は、$parent のメンバーと名前が重複しています")
+        for (f in type.fields.take(type.ownCount)) if (p?.hasMember(f.name) == true && !(f.name in p.abstracts && type.source.impls.any { it.second == f.name })) throw RuntimeException("フィールド ${f.name} は、$parent のメンバーと名前が重複しています")
         JavaInherit.planFor(type).error?.let { throw RuntimeException(it.second) }
         // Eq だけで Hash がない（型検査の warnNoHash と同じ）
         fun CakeTypeObject.has(trait: String) = traits.any { it.source.operators && it.name == trait }

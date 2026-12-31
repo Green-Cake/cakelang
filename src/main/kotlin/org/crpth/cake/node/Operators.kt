@@ -52,7 +52,11 @@ object Operators {
     /** Eq を実装した型の値 l と、r が等しいか。実装していなければ null */
     fun equal(l: Any, r: Any?): Boolean? =
         if (l !is CakeObject || !implements(l, "Eq")) null
-        else r is CakeObject && implements(r, "Eq") && (l.type.isA(r.type) || r.type.isA(l.type)) && call(l, "eq", r) == true
+        else r is CakeObject && implements(r, "Eq") && (l.type.isA(r.type) || r.type.isA(l.type) || sameEnumEq(l, r)) && call(l, "eq", r) == true
+
+    /** 同じ enum の値で、enum の本体に @Eq があるか（違うバリアントどうしも、その eq で比べる）*/
+    private fun sameEnumEq(l: CakeObject, r: CakeObject): Boolean =
+        l.type.enumOf != null && l.type.enumOf === r.type.enumOf && l.type.enumOf!!.base?.traits?.any { it.source.operators && it.name == "Eq" } == true
 
     /** Hash を実装した型の値のハッシュ値。Eq だけなら、等しい値で違う数にならないように 0。どちらもなければ null */
     fun hash(v: CakeObject): Int? = when {
@@ -64,6 +68,8 @@ object Operators {
     /** @AutoHash の中身: @AutoHash を書いた型 type のフィールドだけを使う（継承した型の値が、親の値と等しいこともあるため）*/
     @JvmStatic fun autoHash(v: Any, type: Any): Int {
         val fields = (v as CakeObject).type.fields
+        if (type is org.crpth.cake.type.CakeEnum) // enum の本体の @AutoHash: バリアントの名前と、そのすべてのフィールド
+            return fields.indices.fold(v.type.variantName.hashCode()) { h, i -> 31 * h + hashOf(v.cakeField(i)) }
         return (type as org.crpth.cake.type.CakeTypeObject).fields.fold(1) { h, f -> 31 * h + hashOf(v.cakeField(fields.indexOfFirst { it.name == f.name })) }
     }
 

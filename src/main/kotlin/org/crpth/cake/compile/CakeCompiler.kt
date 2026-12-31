@@ -294,6 +294,12 @@ object CakeCompiler {
                     out[name] = cf.build(ClassDesc.of(name)) { cb ->
                         cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
                         cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_INTERFACE or ClassFile.ACC_ABSTRACT)
+                        // enum の本体で実装した trait と Java の interface
+                        checker.enumDefs[n]?.base?.let { b ->
+                            val supers = b.traits.mapNotNull { td -> td.node?.let { p.index[it] }?.let { ClassDesc.of(traitIfaceName(prefix, it, p)) } } +
+                                b.javaIfaces.map { ClassDesc.ofDescriptor(it.descriptorString()) }
+                            if (supers.isNotEmpty()) cb.withInterfaceSymbols(supers.distinct())
+                        }
                         cb.with(java.lang.classfile.attribute.PermittedSubclassesAttribute.ofSymbols(
                             n.variants.map { (_, v) -> ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[v]!!, p)) }))
                         export?.enumMembers(cb, i, n)
@@ -431,10 +437,12 @@ object CakeCompiler {
             }
             // newRecord(i, type, values): 変換済みの値を、フィールドの JVM の型に合わせて渡して new する
             cb.withMethodBody("newRecord", MethodTypeDesc.of(CD_Object, CD_int, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC or hidden) { c ->
+                // 共通のメンバーがある enum のバリアントは、それを持つ型を継承している
+                val variants = p.nodes.filterIsInstance<NodeEnum>().filter { it.base != null }.flatMap { e -> e.variants.map { it.second } }
                 switchNew(c, 1, records.map { it.index }) { i ->
                     val node = p.nodes[i] as NodeRecordType
                     val cls = ClassDesc.of(CakeLinker.recordClassName(prefix, i, p))
-                    if (node.parent != null) {
+                    if (node.parent != null || variants.any { it === node }) {
                         c.aload(2); c.aload(3); c.aload(4); c.aload(5)
                         c.invokestatic(cls, RecordClassGen.MAKE, MethodTypeDesc.of(CD_Object, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY))
                         return@switchNew
@@ -1283,7 +1291,7 @@ object CakeCompiler {
                         call("withConstructor", mt(O, O, CD_String, ConstantDescs.CD_Class.arrayType()))
                     }
                 }
-                n is NodeTrait -> { rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN) } // 本体はコンパイル済み
+                n is NodeTrait || n is NodeEnum -> { rt(); cur(); a(n); call("evalNodeIn", MT_EVAL_IN) } // 本体はコンパイル済み
                 n is NodeImpl -> implNode(n)
                 n is NodeUse -> { rt(); cur(); a(n); k(n); call("useIn", MT_USE_IN) }
                 n is NodeDollar && types.javaCalls[n] != null -> emitJavaCall(types.javaCalls[n]!!, n, null)

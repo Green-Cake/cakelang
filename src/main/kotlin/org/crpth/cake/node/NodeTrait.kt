@@ -98,7 +98,8 @@ class NodeFieldImpls(private val impls: List<Pair<INode, String>>) : INode {
     }
 }
 
-private fun selfType(scope: Scope): CakeTypeObject? = scope.findLocal("Self")?.getValue() as? CakeTypeObject
+private fun selfType(scope: Scope): CakeTypeObject? =
+    scope.findLocal("Self")?.getValue().let { (it as? org.crpth.cake.type.CakeEnum)?.base ?: it as? CakeTypeObject }
 
 /** 型 self が、trait t のメンバーを実装しているフィールドの名前 */
 private fun fieldsFor(runtime: CakeRuntime, scope: Scope, self: CakeTypeObject, t: CakeTrait): Set<String> {
@@ -120,22 +121,16 @@ private fun fieldsFor(runtime: CakeRuntime, scope: Scope, self: CakeTypeObject, 
 /** 実装がそろっているか調べ、既定の実装を写し、型が trait を実装したことを記録する */
 private fun registerTrait(runtime: CakeRuntime, scope: Scope, self: CakeTypeObject, t: CakeTrait, byField: Set<String>, args: List<TypeExpr> = emptyList()) {
     for (a in t.abstracts) {
-        if (a !in byField && scope.findLocal(a) == null && self.parentType?.hasMember(a) != true) throw RuntimeException("${t.label} の $a が実装されていません")
+        if (a in byField || scope.findLocal(a) != null || self.hasAbstract(a) || self.parentType?.hasMember(a) == true) continue
+        if (self.baseOf == null) throw RuntimeException("${t.label} の $a が実装されていません")
+        self.declareAbstract(a, t.source.memberTypes(args).getValue(a), scope) // enum: 書かなかったメンバーは、バリアントが実装する
     }
     if (t !is org.crpth.cake.type.SeqTrait) for (d in t.defaults) { // Seq の既定の実装は、使うときに Seq から引く
         if (d in byField || scope.findLocal(d) != null || self.parentType?.hasMember(d) == true) continue
         val v = t.namespace(runtime).get(runtime, d)
         scope.declare(d, Variable(false, CakeRuntime.typeOf(v), v))
     }
-    // let x@Int? のようなメンバーの値を Maybe に包む
-    for ((m, te) in t.source.memberTypes(args)) if (m in t.properties && m !in byField && te.boxes()) (scope.findLocal(m) as? Variable)?.let { v ->
-        val saved = runtime.scope
-        runtime.scope = scope
-        try {
-            val ty = te.portable().erase(runtime)
-            v.value = ty.coerce(v.value) ?: throw RuntimeException("型が合いません: $m は ${ty.label} です")
-        } finally { runtime.scope = saved }
-    }
+    boxProperties(runtime, scope, t.source.memberTypes(args).filterKeys { it in t.properties && it !in byField })
     self.traits += t
     self.properties += t.properties - byField
     for (m in t.memberNames) {
@@ -143,6 +138,34 @@ private fun registerTrait(runtime: CakeRuntime, scope: Scope, self: CakeTypeObje
         else scope.findLocal(m)?.let { self.traitMembers[m] = it.getValue() }
     }
     self.memberTypes += t.source.memberTypes(args)
+}
+
+private fun CakeTypeObject.hasAbstract(name: String) = name in abstracts
+
+/** let x@Int? のようなメンバーの値を Maybe に包む */
+fun boxProperties(runtime: CakeRuntime, scope: Scope, types: Map<String, TypeExpr>) {
+    for ((m, te) in types) if (te.boxes()) (scope.findLocal(m) as? Variable)?.let { v ->
+        val saved = runtime.scope
+        runtime.scope = scope
+        try {
+            val ty = te.portable().erase(runtime)
+            v.value = ty.coerce(v.value) ?: throw RuntimeException("型が合いません: $m は ${ty.label} です")
+        } finally { runtime.scope = saved }
+    }
+}
+
+/** 値のないメンバーの型の、self（最後の Self）までの引数の数。Self を受け取らなければ 0 */
+fun selfChainOfType(type: TypeExpr): Int {
+    var t = type
+    var k = 0
+    var last = 0
+    while (t is TypeExpr.Fn) {
+        k++
+        val p = t.param
+        if (p is TypeExpr.Name && p.path == listOf("Self")) last = k
+        t = t.result
+    }
+    return last
 }
 
 /** trait の let m@型 が、self を受け取らないメンバー（let x@Int など。t$x は値そのもの）か */

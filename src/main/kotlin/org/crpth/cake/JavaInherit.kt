@@ -139,6 +139,8 @@ object JavaInherit {
         val overrides: List<Pair<String, Method>>, val ifaces: List<Class<*>>, val error: Pair<INode?, String>?,
         /** impl let の宣言 → 実装するメソッド */
         val methodOf: Map<NodeVarDecl, Method>,
+        /** enum の本体で実装しなかったメソッド（バリアントが impl let で実装する）*/
+        val missing: List<Method> = emptyList(),
     ) {
         val keys: Set<String> = overrides.map { key(it.second) }.toSet()
     }
@@ -146,7 +148,9 @@ object JavaInherit {
     /** base と inherited … 親から受け継いだ Java のクラスと interface、done … 親がすでに実装したもの */
     fun plan(
         base: Class<*>?, inherited: List<Class<*>>, done: Set<String>,
-        blocks: List<Pair<Class<*>, List<NodeVarDecl>>>, direct: List<NodeVarDecl>, parentName: String, hasMember: (String) -> Boolean,
+        blocks: List<Pair<Class<*>, List<NodeVarDecl>>>, direct: List<NodeVarDecl>, parentName: String,
+        /** enum の共通の型か（実装しないメソッドは missing に入れる）。pending … enum が残した missing */
+        open: Boolean = false, pending: List<Method> = emptyList(), hasMember: (String) -> Boolean,
     ): Plan {
         val out = ArrayList<Pair<String, Method>>()
         val methodOf = java.util.IdentityHashMap<NodeVarDecl, Method>()
@@ -174,10 +178,13 @@ object JavaInherit {
         val objects = Any::class.java.methods.map(::key).toSet()
         val fromBase = base?.let(::methods).orEmpty()
         val concrete = (fromBase + blocks.flatMap { methods(it.first) }).filter { !Modifier.isAbstract(it.modifiers) }.map(::key).toSet()
-        for (c in listOfNotNull(base) + blocks.map { it.first })
-            methods(c).firstOrNull { Modifier.isAbstract(it.modifiers) && key(it) !in written && key(it) !in objects && key(it) !in concrete }
-                ?.let { fail(null, "${c.simpleName} の ${it.name} が実装されていません") }
-        return Plan(out.distinctBy { key(it.second) }, blocks.map { it.first }.distinct(), error, methodOf)
+        val missing = ArrayList<Method>()
+        for (c in listOfNotNull(base) + blocks.map { it.first }) {
+            val left = methods(c).filter { Modifier.isAbstract(it.modifiers) && key(it) !in written && key(it) !in objects && key(it) !in concrete }
+            if (open) missing += left else left.firstOrNull()?.let { fail(null, "${c.simpleName} の ${it.name} が実装されていません") }
+        }
+        pending.firstOrNull { key(it) !in written && key(it) !in concrete }?.let { fail(null, "${it.declaringClass.simpleName} の ${it.name} が実装されていません") }
+        return Plan(out.distinctBy { key(it.second) }, blocks.map { it.first }.distinct(), error, methodOf, missing)
     }
 
     /** 本体に直接書いた let */
@@ -204,7 +211,8 @@ object JavaInherit {
         val parent = type.parentType
         val up = parent?.ancestors()?.map(::planFor)?.toList().orEmpty()
         plan(type.javaBase, up.flatMap { it.ifaces }, up.flatMap { it.keys }.toSet(), blocks,
-            if (type.inherits) directDecls(body) else emptyList(), parent?.label ?: type.javaParent?.simpleName ?: "") { parent?.hasMember(it) == true }
+            if (type.inherits) directDecls(body) else emptyList(), parent?.label ?: type.javaParent?.simpleName ?: "",
+            type.baseOf != null, up.flatMap { it.missing }) { parent?.hasMember(it) == true }
     }.also { type.javaPlan = it }
 
     /** 親の Java のコンストラクタを、引数から選ぶ（JavaConstructors と同じ規則）。戻り値の引数は変換済み */

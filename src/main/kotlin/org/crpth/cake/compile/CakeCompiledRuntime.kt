@@ -1002,6 +1002,10 @@ object CakeLinker {
                 is NodeRecordType -> if (n.body == null && n.parent == null) null else
                     NodeRecordType(n.fields, CompiledNode(if (n.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(i) }),
                         n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos }
+                is NodeEnum -> n.compiled { r -> // バリアントと共通のメンバーの本体は、コンパイル済みのものにする
+                    if (r.body == null && n.base == null) r
+                    else NodeRecordType(r.fields, CompiledNode(if (r.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(p.index[r]!!) }), r.impls, r.implArgs).also { it.pos = r.pos }
+                }
                 is NodeTrait ->
                     NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.operators = n.operators }.also { it.pos = n.pos }
                 is NodeUse -> {
@@ -1229,7 +1233,8 @@ class CakeResolver(private val builtins: Set<String>) {
     fun resolve(p: ProgramAst): Resolution {
         fun scan(n: INode) {
             if (n is NodeVarDecl && n.typeArgs.isNotEmpty()) overloaded += n.name
-            if (n is NodeRecordType && n.parent != null) for (c in (n.body as? NodeBlock)?.children.orEmpty())
+            val subs = if (n is NodeRecordType && n.parent != null) listOf(n) else if (n is NodeEnum && n.base != null) n.variants.map { it.second } else emptyList()
+            for (s in subs) for (c in (s.body as? NodeBlock)?.children.orEmpty())
                 for (d in if (c is NodeImpl) c.body.children else listOf(c)) if (d is NodeVarDecl && d.impl) overridden += d.name
             CakeLinker.children(n).forEach(::scan)
         }
@@ -1261,7 +1266,7 @@ class CakeResolver(private val builtins: Set<String>) {
     }
 
     /** once: 1回だけ実行される領域。nsName: namespace / 型の本体なら、その名前（親の領域でメンバーの表を引くため）*/
-    private fun region(body: INode, parent: Lex?, withSelf: Boolean, once: Boolean, nsName: String?) {
+    private fun region(body: INode, parent: Lex?, withSelf: Boolean, once: Boolean, nsName: String?, byName: List<String> = emptyList()) {
         val fs = FnScope(null, FnScope.Kind.REGION)
         fs.jvm = once // 1回だけ実行される領域の中（インライン化したブロックの変数など）は JVM の変数にする
         res.regionOf[body] = fs
@@ -1274,7 +1279,20 @@ class CakeResolver(private val builtins: Set<String>) {
             l.names["Self"] = v to -1
             res.selfVar[fs] = v
         }
+        for (n in byName) l.names[n] = VarInfo(n, fs, false, null).also { it.storage = Storage.SCOPE } to -1 // 実行時に namespace に置く名前
         if (body is NodeBlock) walkBlock(body, l) else walk(body, l)
+    }
+
+    /** enum: バリアントと共通のメンバーの本体。name … let で付けた名前 */
+    private fun enumNode(n: NodeEnum, l: Lex, name: String?) {
+        val once = name != null && onceHere(l)
+        for ((_, v) in n.variants) {
+            v.fields.forEach { walkInterp(it.second, l) }
+            v.impls.forEach { walkInterp(it.first, l) }
+            v.body?.let { region(it, l, true, once, null) }
+        }
+        n.abstracts.forEach { typeNames(it.type, l) }
+        n.base?.body?.let { region(it, l, true, once, name, n.abstracts.map { a -> a.name }) }
     }
 
     private fun walkBlock(b: NodeBlock, l: Lex) {
@@ -1350,6 +1368,8 @@ class CakeResolver(private val builtins: Set<String>) {
                     // let T: trait { 本体 }: 既定の実装は T の namespace
                     init.abstracts.forEach { typeNames(it.second, l) }
                     region(init.body, l, true, onceHere(l), n.name)
+                } else if (init is NodeEnum) {
+                    enumNode(init, l, n.name)
                 } else {
                     walk(init, l)
                 }
@@ -1409,6 +1429,7 @@ class CakeResolver(private val builtins: Set<String>) {
                 n.abstracts.forEach { typeNames(it.second, l) }
                 region(n.body, l, true, false, null)
             }
+            is NodeEnum -> enumNode(n, l, null)
             is NodeImpl -> {
                 // @Trait { impl let … }: 宣言は型の namespace にそのまま入る（囲んでいる本体の続き）
                 walk(n.trait, l)

@@ -21,6 +21,7 @@ class CakeEnum(declScope: Scope, val source: NodeEnum) : CakeType {
         set(value) {
             field = value
             variants.forEach { (n, t) -> t.name = (value ?: "<enum>") + "." + n }
+            base?.name = value
         }
 
     /** バリアントの型（宣言した順）*/
@@ -31,6 +32,16 @@ class CakeEnum(declScope: Scope, val source: NodeEnum) : CakeType {
     private val ns = CakeNamespace({ name ?: "<enum>" }, declScope, self = this)
 
     override fun namespace(runtime: CakeRuntime) = ns
+
+    /** 共通のメンバーを持つ型（すべてのバリアントの親）。メンバーがなければ null */
+    var base: CakeTypeObject? = null
+        private set
+
+    fun setBase(t: CakeTypeObject) {
+        base = t
+        t.name = name
+        ns.parentNs = t.namespace(t.runtime!!) // E.m
+    }
 
     fun addVariant(variant: String, t: CakeTypeObject) {
         t.enumOf = this

@@ -45,8 +45,8 @@ open class CakeTrait(
 
     override fun assignableFrom(type: CakeType): Boolean {
         if (type === this) return true
-        if (type !is CakeTypeObject) return false
-        return type.implements(this)
+        val t = (type as? CakeEnum)?.base ?: type
+        return t is CakeTypeObject && t.implements(this)
     }
 
     override fun toString() = label

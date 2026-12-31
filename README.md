@@ -333,6 +333,27 @@ let leaf: (Tree.Leaf, "a", Tree.Leaf) ~ Tree.Node
 // => 2
 ```
 
+本体には、すべてのバリアントに共通のメンバーと、trait や Java の interface の実装も書けます。値のない `let` は、バリアントごとに `impl let` で実装します。
+
+```cake
+let Animal: enum {
+    Dog[name@String] { impl let cry: { self | $name + ": ワン" } }
+    Cat {
+        impl let cry: { self | "ニャー" }
+        impl let loud: { self | super$loud + "!!" }   // 既定のメンバーを上書きする
+    }
+
+    let cry@Self -> String                 // バリアントが実装する。忘れると型エラー
+    let loud: { self | self$cry + "!" }    // 共通の既定のメンバー
+    @java.lang.Runnable { impl let run: { self | self$loud ~ outln } }
+}
+
+let pets: #("ポチ" ~ Animal.Dog, Animal.Cat)
+pets ~ for { p | p$run }
+// => ポチ: ワン!
+// => ニャー!!!
+```
+
 ### 8. trait
 
 Java の interface にあたります。既定の実装を持て、実装する側は `impl` と明示します。
@@ -611,7 +632,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 - 書き出した jar の実行にも、Java 24 以上が必要です。
 - 書き出した jar には、Cake のソースも入ります。
 - Cake の trait を、Java のクラスで実装することはできません。
-- 演算子の trait は、enum にはまだ使えません。
+
 - 型を書いていない引数の型が決まらないと、型エラーになることがあります。そのときは `@Int -> Int` のように書いてください。
 - エラーメッセージは日本語だけです。
 

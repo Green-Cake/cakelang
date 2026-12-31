@@ -35,6 +35,13 @@ public class Main {
 
         // enum
         for (Shape s : List.of(new Shape.Circle(2), new Shape.Rect(2, 3), Shape.Empty())) System.out.println(area(s) + " " + Shop.area(s));
+        // enum の共通のメンバー
+        Shape rect = new Shape.Rect(2, 3);
+        System.out.println(rect.title() + " " + rect.corners() + " " + rect.grow(2) + " " + Shape.unitCircle());
+        Priced priced = Shape.Empty();
+        System.out.println(priced.price() + " " + priced.label() + " " + rect.cheaper(Shape.Empty()) + " " + rect.rate());
+        rect.run();
+        new Shape.Circle(1).run();
         Opt<String> some = new Opt.Some<>("v");
         Opt<Integer> none = Opt.None();
         System.out.println(((Opt.Some<String>) some).value().length() + " " + (none instanceof Opt.Some<Integer>));

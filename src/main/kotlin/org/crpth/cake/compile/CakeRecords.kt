@@ -88,7 +88,7 @@ class RecordShape(val fields: List<Slot>, val parent: RecordShape?, val parentCl
 
     companion object {
         fun of(fields: List<Pair<String, INode>>, parent: RecordShape? = null, parentClass: ClassDesc? = null, javaParent: Class<*>? = null): RecordShape {
-            val prefix = if (parent == null) "f" else "f${parent.depth + 1}_"
+            val prefix = if (parent == null || parent.fields.isEmpty()) "f" else "f${parent.depth + 1}_"
             val own = fields.mapIndexed { i, (name, node) ->
                 parent?.fields?.firstOrNull { it.name == name } ?: Slot(name, "$prefix$i", RecordClassGen.jvmType(node))
             }

@@ -2,7 +2,7 @@
 //
 //   左上 … Cake のソースを書く。実行（F5 か Ctrl+Enter）すると、選んでいる部分か、全体を実行する
 //   左下 … コンソール。outln の出力、式の値、エラーを表示する
-//   右   … 画像。式の値がグラフか DataFrame なら、ここに描く
+//   右   … 画像。式の値がグラフか DataFrame なら、ここに描く。前後の画像には Ctrl+← と Ctrl+→ で移る
 //
 // ソースは CakeSession が、アプリとは別の環境で実行する。宣言は、アプリを閉じるまで残る。
 
@@ -11,9 +11,7 @@
 
 use `swing`
 use `panes`
-use java.awt.Color
 use java.awt.image.BufferedImage
-use java.util.concurrent.atomic.AtomicInteger
 use javax.swing.JTextPane
 use org.crpth.cake.CakeSession
 use org.crpth.cake.SessionOutput
@@ -64,7 +62,7 @@ unit ~ Swing.nativeLook
 let console: (unit ~ JTextPane) ~ Console
 14 ~ Swing.mono ~ console$area$setFont
 false ~ console$area$setEditable
-let gallery: (unit ~ Swing.imageView, unit ~ Builder, 0 ~ AtomicInteger, { img | img ~ saveImage }) ~ Gallery
+let gallery: (theme ~ Swing.carousel, { img | img ~ saveImage }) ~ Gallery
 
 // 実行の結果を画面に渡す。セッションのスレッドから呼ばれるので、画面のスレッドに移す
 let Screen: [console@Console, gallery@Gallery] {
@@ -80,13 +78,13 @@ let Screen: [console@Console, gallery@Gallery] {
 }
 let session: ((console, gallery) ~ Screen) ~ CakeSession
 
-let runButton: ("▶ 実行", { e | unit ~ runSource }) ~ Swing.button
+let runButton: ("▶ 実行", { e | unit ~ runSource }) ~ button
 let editor: (16 ~ Swing.textArea, (
-    ("開く", { e | unit ~ openFile }) ~ Swing.button,
-    ("保存", { e | unit ~ saveFile }) ~ Swing.button,
+    ("開く", { e | unit ~ openFile }) ~ button,
+    ("保存", { e | unit ~ saveFile }) ~ button,
     runButton
 ) ~ seq) ~ Editor
-let layout: (((editor$view, console$view, 0.65) ~ Swing.rows), gallery$view, 0.5) ~ Swing.columns
+let layout: ((((editor$view, console$view, 0.65) ~ Swing.rows) ~ theme$split, gallery$view, 0.5) ~ Swing.columns) ~ theme$split
 let window: ("Cake Studio", layout, 1280, 800, { unit ~ canDiscard }) ~ Swing.window
 
 let fileName@String? -> String: match { Value[p] => (p ~ java.io.File<String>)$getName; Null => "無題.cake" }
@@ -170,6 +168,13 @@ let start: {
     ("ctrl ENTER", { e | unit ~ runSource }, layout) ~ Swing.bindKey
     ("ctrl S", { e | unit ~ saveFile }, layout) ~ Swing.bindKey
     ("ctrl O", { e | unit ~ openFile }, layout) ~ Swing.bindKey
+    // 文字の欄にいるときも画像を動かす（欄がもともと持つ、単語ごとの移動は使わない）
+    (editor$area, console$area) ~ seq ~ for { a@javax.swing.JComponent |
+        ("ctrl LEFT", a) ~ Swing.releaseKey
+        ("ctrl RIGHT", a) ~ Swing.releaseKey
+    }
+    ("ctrl LEFT", { e | -1 ~ gallery$move }, layout) ~ Swing.bindKey
+    ("ctrl RIGHT", { e | 1 ~ gallery$move }, layout) ~ Swing.bindKey
     true ~ window$setVisible
     editor$area$requestFocusInWindow
     unit

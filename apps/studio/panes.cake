@@ -3,11 +3,17 @@ use `swing`
 use java.awt.Color
 use java.awt.Component
 use java.awt.image.BufferedImage
-use java.util.concurrent.atomic.AtomicInteger
 use javax.swing.JTextArea
 use javax.swing.JTextPane
 use javax.swing.text.SimpleAttributeSet
 use javax.swing.text.StyleConstants
+
+// 画面とコンソールの配色
+let theme: Swing.dark
+let inputColor: (110, 180, 255) ~ Color
+let textColor: (220, 226, 238) ~ Color
+let valueColor: (126, 211, 160) ~ Color
+let errorColor: (255, 128, 128) ~ Color
 
 // 画面の部分に共通のもの
 let Pane: trait {
@@ -17,10 +23,12 @@ let Pane: trait {
 
     // 上に名前とボタン、下に中身
     let view: { self |
-        let head: (" " + self$caption + "  ") ~ javax.swing.JLabel
-        ((head ~ self$tools$prepend) ~ Swing.bar, self$body) ~ Swing.framed
+        let head: ((" " + self$caption + "  ") ~ javax.swing.JLabel) ~ theme$label
+        (((head ~ self$tools$prepend) ~ Swing.bar) ~ theme$toolbar, self$body) ~ Swing.framed
     }
 }
+
+let button: { text, f | ((text, f) ~ Swing.button) ~ theme$button }
 
 // ---------- ソース ----------
 
@@ -28,7 +36,7 @@ let Editor: [area@JTextArea, actions@Seq<Component>] {
     @Pane {
         impl let caption: { self | "ソース" }
         impl let tools: { self | $actions }
-        impl let body: { self | $area ~ Swing.scroll }
+        impl let body: { self | (($area ~ theme$text) ~ Swing.scroll) ~ theme$scroll }
     }
     let text: { self | $area$getText }
     // 選んでいる部分。なければ全体
@@ -54,17 +62,17 @@ let Entry: enum {
 let Console: [area@JTextPane] {
     @Pane {
         impl let caption: { self | "コンソール" }
-        impl let tools: { self | (("消去", { e | self$clear }) ~ Swing.button) ~ seq }
-        impl let body: { self | $area ~ Swing.scroll }
+        impl let tools: { self | (("消去", { e | self$clear }) ~ button) ~ seq }
+        impl let body: { self | (($area ~ theme$text) ~ Swing.scroll) ~ theme$scroll }
     }
     let clear: { self | "" ~ $area$setText; unit }
 
     let print: { entry@Entry, self |
         entry ~ match {
-            Input[name] => ("> " + name + "\n", (37, 99, 235) ~ Color) ~ self$write
-            Text[s] => (s, (25, 25, 25) ~ Color) ~ self$write
-            Value[v] => ((v ~ str) + "\n", (0, 122, 80) ~ Color) ~ self$write
-            Error[m] => ("エラー: " + m + "\n", (200, 30, 30) ~ Color) ~ self$write
+            Input[name] => ("> " + name + "\n", inputColor) ~ self$write
+            Text[s] => (s, textColor) ~ self$write
+            Value[v] => ((v ~ str) + "\n", valueColor) ~ self$write
+            Error[m] => ("エラー: " + m + "\n", errorColor) ~ self$write
         }
     }
     let write: { s@String, color@Color, self |
@@ -79,30 +87,17 @@ let Console: [area@JTextPane] {
 
 // ---------- 画像 ----------
 
-// これまでの画像を覚えておき、◀ ▶ で行き来する
-let Gallery: [picture@Swing.ImageView, images@Builder, index@AtomicInteger, save@Function] {
+// これまでの画像を覚えておき、◀ ▶ か、左右に小さく見える画像で行き来する
+let Gallery: [slides@Swing.Carousel, save@Function] {
     @Pane {
         impl let caption: { self | "画像" }
         impl let tools: { self |
-            (("◀", { e | -1 ~ self$move }) ~ Swing.button,
-             ("▶", { e | 1 ~ self$move }) ~ Swing.button,
-             ("画像を保存", { e | self$images$isEmpty ~ if { unit } { self$current ~ self$save } }) ~ Swing.button) ~ seq
+            (("◀", { e | -1 ~ self$move }) ~ button,
+             ("▶", { e | 1 ~ self$move }) ~ button,
+             ("画像を保存", { e | (self$slides$count = 0) ~ if { unit } { self$slides$current ~ self$save } }) ~ button) ~ seq
         }
-        impl let body: { self | $picture }
+        impl let body: { self | $slides }
     }
-    let current: { self | $index$get ~ $images$get }
-    let add: { img@BufferedImage, self |
-        img ~ $images$add
-        ($images$size - 1) ~ self$show
-    }
-    let move: { d@Int, self |
-        let i: $index$get + d
-        (i >= 0) && (i < $images$size) ~ if { i ~ self$show }
-        unit
-    }
-    let show: { i@Int, self |
-        i ~ $index$set
-        self$current ~ $picture$display
-        unit
-    }
+    let add: { img@BufferedImage, self | img ~ $slides$push }
+    let move: { d@Int, self | d ~ $slides$step }
 }

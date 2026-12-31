@@ -16,4 +16,4 @@ let c: (("A", "B", "C") ~ seq, (3, 5, 2) ~ seq) ~ Chart.bar ~ Chart.labels ~ Cha
 let dir: "java.io.tmpdir" ~ java.lang.System.getProperty
 let path: c ~ ("Seq から" ~ Chart.title) ~ ((dir + "/cake_chart_test.png") ~ Chart.save)
 (path ~ java.io.File<String>)$exists ~ outln
-(((c ~ Chart.png) ~ java.lang.reflect.Array.getLength) > 1000) ~ outln
+(((c ~ Chart.png) ~ java.lang.reflect.Array.getLength)$get > 1000) ~ outln

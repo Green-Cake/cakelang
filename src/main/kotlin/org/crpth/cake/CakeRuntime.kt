@@ -9,6 +9,8 @@ import org.crpth.cake.node.NodeConst
 import org.crpth.cake.node.NodePlus
 import org.crpth.cake.node.evalAt
 import org.crpth.cake.type.BuiltinMaybe
+import org.crpth.cake.type.BuiltinResult
+import org.crpth.cake.type.Boxes
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeTypeObject
 import org.crpth.cake.type.JavaSimpleType
@@ -23,10 +25,13 @@ class CakeRuntime(
     var baseDir: File = File("."),   // 相対パスの use の基準
     withPrelude: Boolean = true,
     /** すでに動いているランタイムと並べて使う（CakeSession）。Seq と Maybe は、作り直さずに同じものを使う */
-    private val guest: Boolean = false,
+    internal val guest: Boolean = false,
 ) {
 
     companion object {
+
+        /** 自分のプログラムで、同じ名前を宣言し直してもよい組み込みの名前 */
+        val WEAK_NAMES = setOf("Result", "try", "Type")
 
         val AnyType = wrapClass<Any>()
         val IntType = wrapClass<Int>()
@@ -40,7 +45,8 @@ class CakeRuntime(
         val CharType = JavaSimpleType(Char::class.javaObjectType)
         val FunctionType = wrapClass<CakeFunction>()
         val UnitType = wrapClass<Unit>()
-        val DictType = wrapClass<CakeDictionary>()
+        /** 型の値の型（@Type<T!>）*/
+        val TypeType = wrapClass<CakeType>()
         val NothingType = JavaSimpleType(Nothing::class.java)
 
         /** var の型: enum のバリアントの値なら、その enum（ほかのバリアントも代入できる）*/
@@ -77,6 +83,9 @@ class CakeRuntime(
 
     /** コンパイル済みコードの、1回だけ実行される領域の let の表 */
     @JvmField var cakeGlobals: Array<Any?> = arrayOfNulls(0)
+
+    /** trait Box を実装した型: 定義したノードのフィールドの並び → 型（コンパイル版が、値を包むときに引く）*/
+    val boxTypes: MutableMap<Any, CakeType> = java.util.Collections.synchronizedMap(java.util.IdentityHashMap())
 
     var isLoadingPrelude = false
         private set
@@ -120,7 +129,16 @@ class CakeRuntime(
             CakeNamespace({ clazz.boxed().simpleName }, rootScope, self = wrapperOf(clazz))
         }
 
+    /** guest のときの、Seq の namespace */
+    internal val seqNamespace by lazy {
+        // 元のランタイムの分は、別のスレッドで動き出す前に、ここで初期化しておく
+        val shared = CakeSeq.Type.sharedNamespace.also { it.initialize(this) }
+        CakeNamespace({ "Seq" }, rootScope, self = CakeSeq.Type).also { it.parentNs = shared }
+    }
+
     private val loaded = HashSet<String>()
+    /** 同梱のライブラリを読み込んだスコープ */
+    private val libraryScopes = HashMap<String, Scope>()
 
     val out: CakeFunction = func { arg ->
 
@@ -142,7 +160,7 @@ class CakeRuntime(
 
         //
 
-        if (!guest) CakeSeq.Type = org.crpth.cake.type.SeqTrait(this, this.scope)
+        if (!guest) CakeSeq.Type = org.crpth.cake.type.SeqTrait(this, this.scope) else seqNamespace
 
         val types = mapOf(
             AnyType to "_",
@@ -158,7 +176,7 @@ class CakeRuntime(
             FunctionType to "Function",
             CakeSeq.Type to "Seq",
             UnitType to "Unit",
-            DictType to "Dict"
+            TypeType to "Type",
         )
 
         for ((t, n) in types) define(n, t)
@@ -216,6 +234,9 @@ class CakeRuntime(
         })
 
         fun Any._asSequence() = elementsOf(this)
+        val runtime = this
+        /** 関数の最後の式（失敗した Result を捨てたときの警告の位置）*/
+        fun lastOf(f: Any) = (f as? org.crpth.cake.func.CakeClosure)?.last
 
         define("for", func { f ->
 
@@ -223,7 +244,7 @@ class CakeRuntime(
 
                 (itr._asSequence())?.forEach { i ->
 
-                    (f as CakeFunction).run(i)
+                    Boxes.dropped((f as CakeFunction).run(i), runtime, lastOf(f))
 
                 } ?: throw RuntimeException("$itr is not iterable!")
 
@@ -234,7 +255,7 @@ class CakeRuntime(
         define("repeat", func { f ->
             func { n ->
                 val times = n as? Int ?: throw RuntimeException("repeat の回数は Int である必要があります: $n")
-                for (i in 0 until times) (f as CakeFunction).run(i)
+                for (i in 0 until times) Boxes.dropped((f as CakeFunction).run(i), runtime, lastOf(f))
             }
         })
 
@@ -245,6 +266,9 @@ class CakeRuntime(
         })
 
         define("in", func { if (output != null) throw RuntimeException("ここでは in（キーボードからの入力）は使えません") else readln() })
+
+        // ブロックの値か、中で起きた例外を Result に包む
+        define("try", func { block -> BuiltinResult.attempt { (block as? CakeFunction ?: throw RuntimeException("try には関数（{ … }）を渡してください")).run(Unit) } })
 
         // 数として読めれば Maybe.Value、読めなければ Maybe.Null
         define("tryInt", func {
@@ -270,13 +294,6 @@ class CakeRuntime(
         })
 
         define("seq", EMPTY)
-
-        define("dict", func { seq ->
-            when(seq) {
-                is Sequence<*> -> CakeDictionary(seq)
-                else -> throw RuntimeException("seq type ${seq.javaClass} not supported")
-            }
-        })
 
         define("cache", func { f ->
             CachedFunction(f as CakeFunction)
@@ -369,7 +386,7 @@ class CakeRuntime(
         })
 
         define("panic", func { msg ->
-            throw RuntimeException("CAKE RUNTIME PANIC! msg: ${(msg as? CakeFunction)?.run(null)}")
+            throw RuntimeException("CAKE RUNTIME PANIC! msg: ${if (msg is CakeFunction) msg.run(null) else msg}")
         })
 
         define("randInt", func { arg ->
@@ -445,6 +462,8 @@ class CakeRuntime(
 
         NativeLibrary.install(this, !guest) // Seq / String の namespace の、Kotlin で書いたメンバー
         if (guest) scope.declare(BuiltinMaybe.NAME, BuiltinMaybe.variable()) else BuiltinMaybe.install(this) // 組み込みの enum Maybe
+        if (guest) scope.declare(BuiltinResult.NAME, BuiltinResult.variable()) else BuiltinResult.install(this)
+        scope.weak = WEAK_NAMES.toMutableSet()
         if (guest) markLibraryLoaded(nativeCakeFilePathName("list.cake")) // namespace Seq { … } は、元のランタイムが読み込んである
 
         if (withPrelude) loadPrelude()
@@ -491,7 +510,16 @@ class CakeRuntime(
                 resolve(path) // ファイルが見つからないエラーにする
                 return
             }
-            if (!markLibraryLoaded(key)) { stream.close(); return } // 読み込み済み
+            if (!markLibraryLoaded(key)) { // 読み込み済み
+                stream.close()
+                // 見えない場所（IO の中など）で読み込んであれば、宣言した名前をここにも置く
+                val from = libraryScopes[key]
+                if (from != null && generateSequence(scope) { it.parent }.none { it === from })
+                    for (n in BlockNames.exported(name.removeSuffix(".cake"), UseReader.files(null)))
+                        if (scope.findLocal(n) == null) from.findLocal(n)?.let { scope.adopt(n, it) }
+                return
+            }
+            libraryScopes[key] = scope
             try {
                 stream.use { exec(it, name) }
             } catch (e: Throwable) {

@@ -72,6 +72,7 @@ object BuiltinMaybe {
         e.name = NAME
         current = e
         runtime.scope.declare(NAME, variable())
+        Boxes.members(runtime, e)
     }
 
     fun variable() = Variable(false, CakeRuntime.typeOf(current), current)

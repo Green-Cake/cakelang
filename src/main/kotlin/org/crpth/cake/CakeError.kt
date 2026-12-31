@@ -3,6 +3,12 @@ package org.crpth.cake
 import org.crpth.cake.node.INode
 import org.crpth.cake.node.ReturnSignal
 
+/** Java のメソッドやコンストラクタが投げた例外 cause に、どれが投げたかの説明を付けたもの */
+class JavaThrown(message: String, cause: Throwable) : RuntimeException(message, cause)
+
+/** 実行を止めるための例外。try では受け止めない */
+class StopSignal(message: String) : RuntimeException(message)
+
 class CakeError(val reason: String, pos: SourcePos?, cause: Throwable? = null) :
     RuntimeException(reason, cause) {
 

@@ -156,6 +156,19 @@ let half@Int -> Int?: { n | n % 2 = 0 ~ if { n / 2 } }
 
 取り出さずに使うと、実行する前に型エラーになります。
 
+### 例外の代わりに Result
+
+```cake
+let ratio@Int -> Int -> Result<Int>: { a, b | a / b }    // 中で起きた例外は Error になる
+
+((6, 2) ~ ratio ? 0) ~ outln
+// => 3
+(6, 0) ~ ratio ~ match { Value[v] => v ~ str; Error[e] => "失敗: " + e$getMessage } ~ outln
+// => 失敗: / by zero
+({ 1 / 0 } ~ try ? -1) ~ outln                           // その場で受け止める
+// => -1
+```
+
 ### enum とパターンマッチ
 
 ```java
@@ -224,6 +237,7 @@ v$hello ~ outln
 | `if`、`for` | 文 | 関数 |
 | メンバー | `obj.name`、`obj.name()` | `obj$name` |
 | 静的なメンバー | `Type.name` | `Type.name` |
+| キーと値の表 | `Map.of("a", 1)`、`m.get("a")` | `#("a": 1)`、`m#"a"` |
 | データのクラス | `record P(int x) {}` | `let P: [x@Int]` |
 | 値を作る | `new P(1)` | `1 ~ P` |
 | 一部を変えたコピー | 自分で書く | `p ~ [x: 2]` |
@@ -233,7 +247,8 @@ v$hello ~ outln
 | 継承 | `class T extends U` | `let T: [...] <- U[...]` |
 | 演算子の定義 | できない | `@Add`、`@Mul` などの trait |
 | 型引数の宣言 | `<T> T id(T x)` | `let id@T! -> T!` |
-| 検査例外 | ある | ない |
+| 例外を受け止める | `try` / `catch` | `{ … } ~ try`、戻り値の型 `Result<T>` |
+| 検査例外 | ある | ない。`throws` の付いた Java のメソッドは `Result<T>` を返す |
 | 文の終わり | `;` | 改行 |
 
 ## 文法ガイド
@@ -246,13 +261,14 @@ Cake のすべての文法を、同じことをする Java のコードと並べ
 | [2. 関数](docs/guide/02-functions.md) | 呼び出し、`it`、途中までの適用、ブロック、合成、`return`、再帰、オーバーロード |
 | [3. 制御の流れ](docs/guide/03-control-flow.md) | `if`、`for`、範囲、`loop`、途中で抜ける方法、エラー |
 | [4. レコード](docs/guide/04-records.md) | 宣言、コピー、メソッドと `self`、静的なメンバー、後から足すメンバー |
-| [5. T? と Seq](docs/guide/05-maybe-and-seq.md) | `null` の代わり、列と遅延評価、`Map` |
+| [5. T? と Seq](docs/guide/05-maybe-and-seq.md) | `null` の代わり、失敗を表す `Result`、列と遅延評価、`Dict` と `Set` |
 | [6. enum と match](docs/guide/06-enum-and-match.md) | バリアント、パターンの種類、網羅の検査、共通のメンバー |
 | [7. trait と演算子](docs/guide/07-traits.md) | trait、Java の interface、演算子の定義、`Eq` と `Hash` |
 | [8. 継承](docs/guide/08-inheritance.md) | `<-`、上書き、`super`、Java のクラスの継承 |
 | [9. 型](docs/guide/09-types.md) | 型の書き方、推論、型引数、動的な型、`is` |
 | [10. モジュールと Java](docs/guide/10-modules-and-java.md) | `namespace`、`use`、Java との行き来 |
 | [11. 文法の一覧](docs/guide/11-syntax.md) | 全構文の早見表、Java にあって Cake にないもの |
+| [12. 文字列、JSON、通信](docs/guide/12-libraries.md) | `text`、`json`、`http` の使い方 |
 
 ## 標準ライブラリ
 
@@ -261,22 +277,29 @@ Cake のすべての文法を、同じことをする Java のコードと並べ
 | ライブラリ | 内容 |
 |---|---|
 | `prelude`、`list` | 基本の関数、ファイルの読み書き、`Seq` の関数 |
+| `dict` | 変えられない表 `Dict` と集合 `Set`（使えば自動で読み込まれる） |
 | `operators` | 演算子の trait（`@Add` などと書けば自動で読み込まれる） |
+| `text` | 文字列の分割と桁そろえ、数の書式、表、正規表現 |
+| `json` | JSON の読み書き、レコードとの変換 |
+| `http` | HTTP の通信（送るほう） |
 | `dataframe` | 表形式のデータ、CSV の読み込み |
 | `chart` | グラフの描画 |
 | `stats` | 統計量、確率分布、単回帰と重回帰 |
+| `math` | 定数、丸め、三角関数、`clamp`、最大公約数や素数など |
+| `random` | 種を指定できる乱数、正規分布、並べ替え、列からの抽出 |
 | `matrix` | 行列、連立方程式、LU / QR / コレスキー / 特異値分解、対称行列の固有値 |
 | `swing` | 画面の部品 |
 | `game` | 2D ゲーム（場面、キー入力、描画、音） |
 
 ```cake
 use `stats`
+use `math`
 
 let xs: #(1.0, 2.0, 3.0, 4.0)
 let ys: #(3.0, 5.0, 7.0, 9.0)
 let model: (xs, ys) ~ Stats.regress      // y = 2x + 1
 let y: 10.0 ~ model$predict
-((y - 21.0) ~ java.lang.Math.abs) < 0.000001 ~ outln
+(y, 21.0) ~ Math.near ~ outln
 // => true
 ```
 
@@ -301,7 +324,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 - 開発中の言語で、書き方や動きは変わることがあります。
 - 書き出した jar の実行にも、Java 24 以上が必要です。
 - 書き出した jar には、Cake のソースも入ります。
-- 例外を受け止める方法（`try` / `catch`）はありません。
+- `Result` が受け止めるのは例外と `panic` です。メモリ不足やスタックあふれなど、Java の `Error` は受け止めません。
 - メソッド（`obj$m`）どうしが末尾で呼び合う再帰は、深く続けるとスタックを使い切ります。
 - Cake の関数を、Java の関数型 interface の場所へ直接渡すことはできません。
 - Cake の trait を、Java のクラスで実装することはできません。

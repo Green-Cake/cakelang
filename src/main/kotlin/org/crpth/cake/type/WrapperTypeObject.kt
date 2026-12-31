@@ -56,9 +56,11 @@ class WrapperTypeObject internal constructor(override val clazz: Class<*>, val p
     }
 
     private fun instantiate(args: List<Any>): Any = try {
-        constructor?.newInstance(*args.toTypedArray()) ?: throw ReflectiveOperationException()
+        val r = constructor?.newInstance(*args.toTypedArray()) ?: throw ReflectiveOperationException()
+        if (org.crpth.cake.JavaArgs.throwing(constructor!!)) BuiltinResult.value(r) else r
     } catch (e: InvocationTargetException) {
-        throw RuntimeException("$label のコンストラクタが例外を投げました: ${e.targetException}", e.targetException)
+        if (org.crpth.cake.JavaArgs.throwing(constructor!!)) BuiltinResult.failure(e.targetException)
+        else throw org.crpth.cake.JavaThrown("$label のコンストラクタが例外を投げました: ${e.targetException}", e.targetException)
     } catch (e: ReflectiveOperationException) {
         throw RuntimeException("$label を$args で生成できません: $e")
     }

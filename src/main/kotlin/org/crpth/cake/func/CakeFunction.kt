@@ -2,6 +2,8 @@ package org.crpth.cake.func
 
 import org.crpth.cake.Scope
 import org.crpth.cake.node.ReturnSignal
+import org.crpth.cake.type.BuiltinResult
+import org.crpth.cake.type.ResultGuard
 
 interface CakeFunction {
 
@@ -31,6 +33,12 @@ fun trampoline(first: Any): Any {
         // 末尾呼び出しで抜け済みの関数宛ての return は、この呼び出し全体の結果になる
         if (popped?.any { it === e.target } == true) return result(e.value)
         throw e
+    } catch (e: Exception) {
+        // 戻り値の型が Result の関数を抜けた後の例外: その関数の Error にし、それより外側の関数の箱詰めをする
+        val bs = boxes?.toList().orEmpty()
+        val i = bs.indexOfLast { it is ResultGuard }
+        if (i < 0) throw e
+        return bs.take(i + 1).foldRight(BuiltinResult.failure(e)) { b, x -> b(x) }
     } finally {
         popped?.forEach { it.tailExited = false }
     }

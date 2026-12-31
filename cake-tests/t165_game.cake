@@ -1,5 +1,6 @@
 // game ライブラリ: 計算、入力、音、場面、画面の部品
 use `game`
+use `random`
 use java.awt.Color
 use java.awt.event.KeyEvent
 use java.awt.image.BufferedImage
@@ -14,20 +15,13 @@ let p: (90.0, 2.0) ~ Game.polar
 let r: (0.0, 0.0, 10.0, 10.0) ~ Game.Rect
 let at: { x@Double, y@Double | (x, y, 5.0, 5.0) ~ Game.Rect }
 ((9.0, 9.0) ~ at ~ r$overlaps, (10.0, 0.0) ~ at ~ r$overlaps, (0.0, 9.9) ~ Game.V2 ~ r$contains) ~ seq ~ outln
-((12.0, 0.0, 10.0) ~ Game.clamp, (-1.0, 0.0, 10.0) ~ Game.clamp) ~ seq ~ outln
-
-// 乱数: 同じ種なら同じ値
-let d: 7L ~ Game.Dice
-(d$value = (7L ~ Game.Dice)$value, d$value = d$next$value) ~ seq ~ outln
-let rolls: { i@Int | (2.0, 3.0) ~ ((i ~ toLong) ~ Game.Dice)$between } ~ (0..<100)$map ~ collect
-({ x | x >= 2.0 && x < 3.0 } ~ rolls$all) ~ outln
 
 // 音の波形
 ((440.0, 100) ~ Game.tone)$samples ~ outln
-((440.0, 100) ~ Game.tone)$wave ~ java.lang.reflect.Array.getLength ~ outln
+((440.0, 100) ~ Game.tone)$wave ~ java.lang.reflect.Array.getLength ? 0 ~ outln
 
 // 火花は、しばらくすると消える
-let sparks: (v, 8, Color.RED, d) ~ Game.burst
+let sparks: (v, 8, Color.RED, 7 ~ Random.of) ~ Game.burst
 (sparks$size, ((sparks, 0.1) ~ Game.spread)$size, ((sparks, 1.0) ~ Game.spread)$size) ~ seq ~ outln
 
 // 場面: Enter で別の型の場面に移る

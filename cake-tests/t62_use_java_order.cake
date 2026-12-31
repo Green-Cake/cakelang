@@ -13,7 +13,8 @@ s$length ~ outln
 let xs@Seq<Int>: (1, 2) ~ seq
 xs$sum ~ outln
 (1, Double) ~ is ~ outln
-let m@Map<Int, Int>: 1 & 2
+let m@Dict<Int, Int>: #(1: 2)
+(m#1) ~ outln
 let v: 5 ~ Maybe.Value
 (v ? 0) ~ outln
 ((3, 7) ~ Math.max) ~ outln

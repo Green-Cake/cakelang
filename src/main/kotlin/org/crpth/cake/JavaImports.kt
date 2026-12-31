@@ -86,8 +86,8 @@ class BlockNames(val declared: Set<String>, val uses: List<String>) {
 internal object JavaClasses {
 
     private val builtin = setOf(
-        "Int", "Double", "String", "Bool", "Long", "Float", "Short", "Byte", "Char", "Function", "Seq", "Map",
-        "Unit", "Dict", "Dyn", "Builder", "Maybe", "Self",
+        "Int", "Double", "String", "Bool", "Long", "Float", "Short", "Byte", "Char", "Function", "Seq",
+        "Unit", "Dyn", "Builder", "Maybe", "Result", "Self",
     )
 
     /** いつでも見える、組み込みと prelude の名前 */

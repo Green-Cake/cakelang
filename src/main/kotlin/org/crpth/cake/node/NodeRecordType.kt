@@ -4,6 +4,7 @@ import org.crpth.cake.CakeField
 import org.crpth.cake.CakeRuntime
 import org.crpth.cake.JavaInherit
 import org.crpth.cake.compile.TypeExpr
+import org.crpth.cake.type.Boxes
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.CakeEnum
 import org.crpth.cake.type.CakeTypeObject
@@ -22,6 +23,9 @@ class NodeRecordType(
     val parent: ParentRef? = null,
 ) : INode {
 
+    /** 本体で trait Box を実装しているか（本体をコンパイル済みのものに差し替えるときは、元のものを写す）*/
+    var boxes: Boolean = (body as? NodeBlock)?.children.orEmpty().any { it is NodeImpl && (it.trait as? NodeVar)?.name == Boxes.TRAIT }
+
     override fun eval(runtime: CakeRuntime): Any = make(runtime, null)
 
     private fun make(runtime: CakeRuntime, enumBase: CakeTypeObject?): CakeTypeObject {
@@ -36,6 +40,7 @@ class NodeRecordType(
     /** 本体を、型の namespace が初めて使われたときに実行するように加える */
     private fun prepare(type: CakeTypeObject, runtime: CakeRuntime): CakeTypeObject {
         type.runtime = runtime
+        if (boxes) runtime.boxTypes[fields] = type.baseOf ?: type
         val ns = type.namespace(runtime)
         val written = body == null || body is NodeBlock // コンパイル済みなら、型検査が済んでいる
         val inherits = type.inherits
@@ -156,7 +161,7 @@ private class NodeInheritCheck(private val type: CakeTypeObject) : INode {
         for (f in type.fields.take(type.ownCount)) if (p?.hasMember(f.name) == true && !(f.name in p.abstracts && type.source.impls.any { it.second == f.name })) throw RuntimeException("フィールド ${f.name} は、$parent のメンバーと名前が重複しています")
         JavaInherit.planFor(type).error?.let { throw RuntimeException(it.second) }
         // Eq だけで Hash がない（型検査の warnNoHash と同じ）
-        fun CakeTypeObject.has(trait: String) = traits.any { it.source.operators && it.name == trait }
+        fun CakeTypeObject.has(trait: String) = traits.any { it.source.operators && it.simpleName == trait }
         if (type.has("Eq")) {
             p?.initialize()
             if (type.ancestors().none { it.has("Hash") }) runtime.warn(Operators.NO_HASH, (type.source.body as? NodeBlock)?.eqBlock()?.pos ?: type.source.pos)

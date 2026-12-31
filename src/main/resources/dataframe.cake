@@ -1,6 +1,7 @@
 use `list`
 use `chart`
 use `stats`
+use `text`
 
 // 表。titles は列名の Seq、rows は行（セルの Seq）の Seq。
 // メソッドは df$name で呼ぶ。新しい表を返すもの（where、sortBy など）は元の表を変えない。
@@ -145,7 +146,7 @@ let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
     // 列 title の値ごとの行数: [title, count] の表
     let countBy: { title, self |
         let i: title ~ $columnIndex
-        ((title, "count") ~ seq, { r | r#i } ~ $rows$countBy) ~ Self
+        ((title, "count") ~ seq, ({ r | r#i } ~ $rows$countBy)$map { k, n | (k, n) ~ seq } ~ collect) ~ Self
     }
 
     // keyTitle の値ごとに、valueTitle の値の Seq を agg でまとめる: [keyTitle, valueTitle] の表
@@ -154,7 +155,7 @@ let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
         let k: keyTitle ~ $columnIndex
         let v: valueTitle ~ $columnIndex
         let groups: { r | r#k } ~ $rows$groupBy
-        ((keyTitle, valueTitle) ~ seq, groups$map { g | ((g#0), (((g#1)$map { r | r#v }) ~ agg) ? "") ~ seq } ~ collect) ~ Self
+        ((keyTitle, valueTitle) ~ seq, groups$map { k, rs | (k, ((rs$map { r | r#v }) ~ agg) ? "") ~ seq } ~ collect) ~ Self
     }
 
     // 数の列の基本統計: [stat, title] の表（count, sum, mean, min, max）
@@ -230,17 +231,9 @@ let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
         self
     }
 
-    // 表示用に幅 w にそろえる（数は右寄せ、それ以外は左寄せ）
-    let padCell<java.lang.Number, Int>: { v, w | w ~ (v ~ str)$padStart }
-    let padCell<_, Int>: { v, w | w ~ (v ~ str)$padEnd }
-
     // 列をそろえて表示する
     let show: { self |
-        let all: $titles ~ $rows$prepend
-        let widths: $titles$mapIndexed { i, t | (all$map { r | ((r#i) ~ str)$length })$max ? 0 } ~ collect
-        let cell: { i, v | (v, widths#i) ~ padCell }
-        let line: { cells | ("  " ~ (cell ~ cells$mapIndexed)$join) ~ outln }
-        line ~ all$each
+        ($titles ~ $rows$prepend ~ Text.table)$rows ~ for { l | l ~ outln }
         ("(" + $rowCount + " 行 × " + $columnCount + " 列)") ~ outln
         self
     }

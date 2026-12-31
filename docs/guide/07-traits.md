@@ -207,6 +207,7 @@ v / 2 ~ outln
 | `@Scale` | `scale@Double -> Self -> Self` | 数との `a * 2`、`2 * a`、`a / 2` |
 | `@Eq` | `eq@Self -> Self -> Bool` | `a = b`、`a != b` |
 | `@Hash` | `hash@Self -> Int` | `HashMap` のキー、`$distinct` など |
+| `@At<K, V>` | `at@K -> Self -> V` | `a#key` |
 | `@Show` | `show@Self -> String` | `~ outln` や、文字列との `+` での表示 |
 
 - `a - b` は `b ~ a$sub` として呼ばれます。引数の並びは、右側（`o`）が先、`self` が後です。

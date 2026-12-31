@@ -1,4 +1,4 @@
-let p: (1 & 2)
+let p: #(1: 2)
 p ~ outln
 let comp: { x | x + 1 } & { x | x * 2 }
 3 ~ comp ~ outln
@@ -12,5 +12,5 @@ let opt: { x | x ~ tryInt ? -1 }
 "z" ~ opt ~ outln
 let nested: { a | { b | { c | a + b + c } } }
 (1, 2, 3) ~ nested ~ outln
-let dc: #("k", 1, "j", 2) ~ dict
+let dc: #("k": 1, "j": 2)
 (dc#"k") ~ outln

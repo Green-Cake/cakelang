@@ -12,6 +12,7 @@
 // 数でないセルのある行は除く（除いた数は m$dropped）。
 
 use `chart`
+use `text`
 
 namespace Stats {
 
@@ -229,14 +230,10 @@ namespace Stats {
     let pNumber@Double -> String: { p | p < 0.00000000000000022 ~ if { "< 2.2E-16" } { p ~ number } }
     let stars@Double -> String: { p | p < 0.001 ~ if { "***" } { p < 0.01 ~ if { "**" } { p < 0.05 ~ if { "*" } { "" } } } }
 
-    // 等幅の文字で書いたときの幅（日本語などは 2 文字分）で、そろえる
-    let textWidth@String -> Int: { s | (s$codePoints$toArray$map { c | c >= 11904 ~ if { 2 } { 1 } })$sum }
-    let padLeft: { w@Int, s@String | (((0, w - (s ~ textWidth)) ~ M.max) ~ " "$repeat) + s }
-    let padRight: { w@Int, s@String | s + (((0, w - (s ~ textWidth)) ~ M.max) ~ " "$repeat) }
     // 文字列の行の Seq を、列をそろえた文にする（1 列目は左寄せ、ほかは右寄せ）
     let align: { rows@Seq<Seq<String>> |
-        let widths: (0..<(rows#0)$size)$map { c | (rows$map { r | (r#c) ~ textWidth })$max ? 0 } ~ collect
-        "\n" ~ (rows$map { r | ("  " ~ (r$mapIndexed { c, s | (widths#c, s) ~ (c = 0 ~ if { padRight } { padLeft }) })$join)$stripTrailing })$join
+        let widths: (0..<(rows#0)$size)$map { c | (rows$map { r | (r#c)$width })$max ? 0 } ~ collect
+        "\n" ~ (rows$map { r | ("  " ~ (r$mapIndexed { c, s | c = 0 ~ if { widths#c ~ s$fit } { widths#c ~ s$fitRight } })$join)$stripTrailing })$join
     }
 }
 
@@ -329,7 +326,7 @@ let Regression: [
         let p@Seq<Double>: self$pValues
         let head@Seq<String>: ("", "係数", "標準誤差", "t 値", "p 値", "   ") ~ seq
         let body: self$terms$mapIndexed { i, name |
-            (name, (self$coefficients#i) ~ N, (se#i) ~ N, (t#i) ~ N, (p#i) ~ Stats.pNumber, (3, (p#i) ~ Stats.stars) ~ Stats.padRight) ~ seq
+            (name, (self$coefficients#i) ~ N, (se#i) ~ N, (t#i) ~ N, (p#i) ~ Stats.pNumber, 3 ~ ((p#i) ~ Stats.stars)$fit) ~ seq
         }
         (self$names$size = 1 ~ if { "単回帰: " } { "重回帰: " }) + self$response + " ~ " + (" + " ~ self$names$join) + "\n" +
         "行数 " + self$n + (self$dropped > 0 ~ if { "（数でない値のある " + self$dropped + " 行を除いた）" } { "" }) + "\n\n" +

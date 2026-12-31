@@ -88,8 +88,8 @@ namespace Swing {
         4 ~ a$setTabSize
         let undo: unit ~ UndoManager
         undo ~ a$getDocument$addUndoableEditListener
-        ("ctrl Z", { e | undo$canUndo ~ if { undo$undo } }, a) ~ bindKey
-        ("ctrl Y", { e | undo$canRedo ~ if { undo$redo } }, a) ~ bindKey
+        ("ctrl Z", { e | undo$canUndo ~ if { undo$undo$get } }, a) ~ bindKey
+        ("ctrl Y", { e | undo$canRedo ~ if { undo$redo$get } }, a) ~ bindKey
         a
     }
 
@@ -380,7 +380,7 @@ namespace Swing {
         }
     }
     let window: { title@String, content@Component, w@Int, h@Int, canClose |
-        let f: title ~ JFrame
+        let f: (title ~ JFrame)$get
         WindowConstants.DO_NOTHING_ON_CLOSE ~ f$setDefaultCloseOperation
         (canClose, f) ~ CloseGuard ~ f$addWindowListener
         (content, BorderLayout.CENTER) ~ f$add
@@ -483,7 +483,7 @@ namespace Swing {
         let workArea@Self -> Box: { self |
             let screen@GraphicsConfiguration: self$getGraphicsConfiguration
             let b: screen$getBounds ~ Box.of
-            let taskbar: (screen ~ self$getToolkit$getScreenInsets) ~ javax.swing.border.EmptyBorder<Insets>
+            let taskbar: (screen ~ self$getToolkit$getScreenInsets)$get ~ javax.swing.border.EmptyBorder<Insets>
             let r: ((self, taskbar, b$x, b$y, b$w, b$h) ~ javax.swing.border.AbstractBorder.getInteriorRectangle) ~ Box.of
             r = b ~ if { (b$x, b$y, b$w, b$h - 1) ~ Box } { r }
         }
@@ -933,7 +933,7 @@ namespace Swing {
             // 書いてある名前（パスでもよい）に決める
             let accept: { u |
                 let t: name$getText$trim
-                let at: { s@String | let f: s ~ java.io.File<String>; (f$isAbsolute ~ if { f } { (dir, s) ~ java.io.File<java.io.File, String> })$getCanonicalFile }
+                let at: { s@String | let f: s ~ java.io.File<String>; (f$isAbsolute ~ if { f } { (dir, s) ~ java.io.File<java.io.File, String> })$getCanonicalFile$get }
                 let f@java.io.File: t ~ at
                 let g@java.io.File: (t, ext) ~ withExt ~ at
                 t$isEmpty ~ if { unit } {
@@ -1009,6 +1009,6 @@ namespace Swing {
         }
     }
     let dialogs@Theme -> Component -> Dialogs: { theme, owner |
-        (theme, owner, (("." ~ java.io.File<String>)$getCanonicalFile) ~ AtomicReference<_>) ~ Dialogs
+        (theme, owner, (("." ~ java.io.File<String>)$getCanonicalFile$get) ~ AtomicReference<_>) ~ Dialogs
     }
 }

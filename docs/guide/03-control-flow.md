@@ -16,7 +16,7 @@ Java の `if`、`for`、`while` は構文ですが、Cake では[ブロックを
 | `continue` | `return`（ブロックに引数を書いたとき） |
 | `break` | なし（下の「ループの途中で抜ける」） |
 | `throw new RuntimeException("…")` | `panic { "…" }` |
-| `try` / `catch` | なし |
+| `try` / `catch` | [`{ … } ~ try`](05-maybe-and-seq.md#result--失敗するかもしれない値) |
 
 ## if
 
@@ -209,4 +209,4 @@ let positive@Int -> Int: { n |
 // 負の数です: -1
 ```
 
-例外を受け止める `try` / `catch` はありません。起こりうる失敗は、例外ではなく [`T?`](05-maybe-and-seq.md) や [enum](06-enum-and-match.md) で返します。Java のメソッドが投げた例外も、Cake の中では受け止められず、プログラムが止まります。検査例外の宣言（`throws`）はいりません。
+起きた例外や `panic` は、`{ … } ~ try` か、戻り値の型 `Result<T>` で受け止めます（[くわしく](05-maybe-and-seq.md#result--失敗するかもしれない値)）。検査例外の宣言（`throws`）はありません。

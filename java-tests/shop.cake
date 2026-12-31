@@ -85,3 +85,11 @@ namespace Default { let Default: [v@Int]; let one: 1 ~ Default }
 let lower: [n@Int]
 namespace Lower { let Inner: [n@Int] { let up: { self | ($n + 1) ~ lower } } }
 "loaded" ~ outln
+// Result<T> は、Java では T を返し、失敗なら例外を投げる
+let parsePrice@String -> Result<Int>: { s | s ~ java.lang.Integer.parseInt }
+// Dict は Map、Set は java.util.Set になる
+let Stock: [counts@Dict<String, Int>, tags@Set<String>]
+let addAll@Dict<String, Int> -> Dict<String, Int>: { d | d + #("ほか": d$size) }
+let lengths@Seq<String> -> Dict<Int, Seq<String>>: { xs | xs$groupBy { x | x$length } }
+let uniq@Seq<Int> -> Set<Int>: { xs | xs ~ Set.of }
+let checkStock@Int -> Result<Unit>: { n | n < 0 ~ if { "在庫がありません" ~ panic }; unit }

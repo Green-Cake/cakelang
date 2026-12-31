@@ -5,9 +5,15 @@ import org.crpth.cake.compile.TypeExpr
 import org.crpth.cake.compile.typeParamNames
 import org.crpth.cake.func.CakeArgument
 import org.crpth.cake.node.*
+import org.crpth.cake.type.Boxes
 import java.io.InputStream
 import java.util.Collections
 import java.util.WeakHashMap
+
+/** 使っていれば自動で use する dict.cake と、そのもとになる名前 */
+private const val DICT_FILE = "dict"
+private val DICT_NAMES = setOf("Dict", "Set", "Dicts")
+private val DICT_MEMBERS = setOf("groupBy", "countBy")
 
 class CakeParser(input: InputStream, private val name: String = "<input>", private val uses: UseReader = UseReader.NONE) {
 
@@ -39,6 +45,8 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     private val dollarSubjects = ArrayList<Set<String>>()
     private var depth = 0 // 丸括弧のネスト。>0 の間は改行を読み飛ばす
     private var fixedPos: SourcePos? = null // パーサーが作ったソースを読むとき: すべてのノードの位置
+    private var usesDict = false // Dict か Set、#(キー: 値)、groupBy を使っているか
+    private var usesBox = false // trait Box を使っているか
     private var usesOperators = false // 演算子の trait（@Add など）を実装する型があるか
     private var inTrait = false // trait { … } の直下: 値のない let m@型 を書ける
     private var inImpl = false  // @Trait { … } の直下: impl let を書ける
@@ -128,9 +136,10 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     fun parse(): NodeBlock {
         val block = statements(null)
         if (pos < src.length) fail("予期しない文字 '${src[pos]}'")
-        if (!usesOperators) return block
-        // @Add { … } などがある: operators.cake を読み込む
-        return NodeBlock(listOf<INode>(NodeUse(Operators.FILE).also { it.pos = locate(0) }) + block.children).also { it.pos = block.pos }
+        // @Add { … } などがあれば operators.cake を、Box を使っていれば boxing.cake を、Dict などを使っていれば dict.cake を読み込む
+        val libs = listOfNotNull(Operators.FILE.takeIf { usesOperators }, Boxes.FILE.takeIf { usesBox }, DICT_FILE.takeIf { usesDict })
+        if (libs.isEmpty()) return block
+        return NodeBlock(libs.map { l -> NodeUse(l).also { it.pos = locate(0) } } + block.children).also { it.pos = block.pos }
     }
 
     private fun namespaceBody(): NodeBlock {
@@ -638,7 +647,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val abstracts = body.children.filterIsInstance<NodeAbstractMember>().map { it.name to it.type }
         val defaults = body.children.filter { it !is NodeAbstractMember }
         defaults.firstOrNull { it !is NodeVarDecl }?.let { fail("trait の中には let だけを書けます") }
-        return NodeTrait(abstracts, NodeBlock(defaults)).also { it.operators = name.contains("${Operators.FILE}.cake") }
+        return NodeTrait(abstracts, NodeBlock(defaults)).also { it.operators = name.contains("${Operators.FILE}.cake"); it.box = name.contains("${Boxes.FILE}.cake") }
     }
 
     /** @ や impl<…> の trait: 名前 ('.' 名前)* と、その型引数（Box<Int> の Int。実行時には使わない）*/
@@ -654,12 +663,25 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         return node to t.args
     }
 
+    /** 読んでいるのが、同梱の file.cake か */
+    private fun isLibrary(file: String) = this.name.removePrefix("<PRELUDE ").removeSuffix(">") == "$file.cake"
+
+    private fun usesDict(name: String) {
+        if (name in DICT_NAMES && !isLibrary(DICT_FILE) && blocks.none { name in it.names.declared || name in it.used }) usesDict = true
+    }
+
+    private fun usesBox(name: String) {
+        usesDict(name)
+        if (name == Boxes.TRAIT && !isLibrary(Boxes.FILE) && blocks.none { name in it.names.declared || name in it.used }) usesBox = true
+    }
+
     /** @Trait { impl let … } */
     private fun implBlock(): INode {
         pos++ // '@'
         skipWs()
         val (trait, args) = traitRef()
         if (trait is NodeVar && trait.name in Operators.MEMBERS && blocks.none { trait.name in it.names.declared || trait.name in it.used }) usesOperators = true
+        if (trait is NodeVar) usesBox(trait.name)
         skipWs()
         if (trait is NodeVar && trait.name == Operators.AUTO_HASH && blocks.none { trait.name in it.names.declared || trait.name in it.used }) return autoHash(trait)
         if (peek() != '{') fail("@${"trait"} の後には '{' が必要です")
@@ -899,6 +921,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             pos++
             val name = identifier()!!
             val targs = typeArgs()
+            if (name in DICT_MEMBERS) usesDict("Dict")
             node = (if (op == '.') NodeMember(node, name, targs) else NodeDollar(node, name, targs))
                 .also { it.pos = locate(at) }
         }
@@ -1066,21 +1089,32 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
                 pos++
                 depth++
+                val at = pos - 2
                 val items = mutableListOf<INode>()
+                val values = mutableListOf<INode>() // #(キー: 値, …) の値
                 skipWs()
                 if (peek() != ')') {
-                    items += expr()
-                    skipWs()
-                    while (peek() == ',') {
-                        pos++
+                    while (true) {
                         items += expr()
                         skipWs()
+                        if (peek() == ':') {
+                            if (values.size != items.size - 1) fail("#( ) の中で、値だけのものと、キー: 値 を混ぜることはできません")
+                            pos++
+                            values += expr()
+                            skipWs()
+                        } else if (values.isNotEmpty()) fail("':' と値が必要です（#(キー: 値, …) の途中です）")
+                        if (peek() != ',') break
+                        pos++
                     }
                 }
                 if (peek() != ')') fail("')' が必要です")
                 depth--
                 pos++
-                NodeSeq(items)
+                // #(k: v, …) … (#(k, …), #(v, …)) ~ Dict.zip
+                if (values.isNotEmpty()) usesDict("Dict")
+                if (values.isEmpty()) NodeSeq(items)
+                else NodeCall(NodeMember(NodeVar.of("Dict", null).also { it.pos = locate(at) }, "zip").also { it.pos = locate(at) },
+                    listOf(NodeSeq(items), NodeSeq(values)).onEach { it.pos = locate(at) })
 
             }
             '(' -> {
@@ -1118,7 +1152,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                         "enum" -> enumBody()
                         "match" -> matchBody()
                         "super" -> superValue(pos - name.length)
-                        else -> fieldRef(name) ?: importedRef(name) ?: javaClassRef(name) ?: NodeVar.of(name, typeArgs())
+                        else -> fieldRef(name) ?: importedRef(name) ?: javaClassRef(name) ?: NodeVar.of(name, typeArgs()).also { usesDict(name) }
                     }
                 } else {
                     fail("予期しない文字 '${c ?: "EOF"}'")
@@ -1423,6 +1457,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                     if (!JavaClasses.isPublic(full)) { pos = at; fail("クラスが見つかりません: ${path.joinToString(".")}") }
                     return TypeExpr.JClass(full, locate(at))
                 }
+                if (path.size == 1) usesBox(first)
                 TypeExpr.Name(path, typeArgList(), false, locate(at))
             }
         }

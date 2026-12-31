@@ -12,7 +12,7 @@ let noisy: { "evaluated!" ~ outln; -1 }
 
 // 型: Maybe<Int> ? Int は Int
 let parse@String -> Maybe<Int>: { s |
-    (s = "") ~ if { Maybe.Null } { (s ~ java.lang.Integer.parseInt) ~ Maybe.Value }
+    (s = "") ~ if { Maybe.Null } { (s ~ java.lang.Integer.parseInt)$unwrap }
 }
 let n@Int: ("42" ~ parse) ? 0
 (n + 1) ~ outln

@@ -2,6 +2,7 @@ package org.crpth.cake
 
 import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.node.ReturnSignal
+import org.crpth.cake.type.BuiltinResult
 import org.crpth.cake.type.boxed
 import org.crpth.cake.type.toJavaArg
 import java.lang.reflect.Constructor
@@ -65,11 +66,13 @@ object JavaConstructors {
 
     private fun create(c: Class<*>, k: Constructor<*>, args: List<Any>): Any = try {
         val ps = k.parameterTypes
-        k.newInstance(*Array(args.size) { toJavaArg(args[it], ps[it]) })
+        val r = k.newInstance(*Array(args.size) { toJavaArg(args[it], ps[it]) })
+        if (JavaArgs.throwing(k)) BuiltinResult.value(r) else r
     } catch (e: InvocationTargetException) {
         val t = e.targetException
-        if (t is CakeError || t is ReturnSignal) throw t
-        throw RuntimeException("${c.name} のコンストラクタが例外を投げました: $t", t)
+        if (JavaArgs.throwing(k)) BuiltinResult.failure(t)
+        else if (t is CakeError || t is ReturnSignal) throw t
+        else throw JavaThrown("${c.name} のコンストラクタが例外を投げました: $t", t)
     } catch (e: ReflectiveOperationException) {
         throw RuntimeException("${c.simpleName} を作れません: $e")
     }

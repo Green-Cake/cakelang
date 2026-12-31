@@ -6,6 +6,7 @@
 ("java.awt.headless", "false") ~ java.lang.System.setProperty
 
 use `game`
+use `random`
 use `ponpon`
 
-((unit ~ Game.dice) ~ PonPon.title, "Cake Pon Pon", PonPon.width, PonPon.height) ~ Game.run
+((unit ~ Random.fresh) ~ PonPon.title, "Cake Pon Pon", PonPon.width, PonPon.height) ~ Game.run

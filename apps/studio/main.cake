@@ -154,7 +154,7 @@ let saveFile: { u |
 let saveImage: { img@BufferedImage |
     ("PNG 画像", "png") ~ dialogs$chooseSave ~ match {
         Value[p] => {
-            ((img, "png", p ~ java.io.File<String>) ~ javax.imageio.ImageIO.write) ~ if { unit } {
+            (((img, "png", p ~ java.io.File<String>) ~ javax.imageio.ImageIO.write) ? false) ~ if { unit } {
                 "画像を書き出せませんでした: " + p ~ dialogs$alert
             }
         }

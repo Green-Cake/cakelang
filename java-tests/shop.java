@@ -87,5 +87,20 @@ public class Main {
         try { new Item(null, 1, List.of()); } catch (NullPointerException e) { System.out.println(e.getMessage()); }
         try { Shop.fail(1); } catch (RuntimeException e) { System.out.println("例外 " + e.getMessage()); }
         try { tea.tags().add("no"); } catch (UnsupportedOperationException e) { System.out.println("変更できない"); }
+        // Result<T> を返す関数は T を返す。失敗なら、もとの例外
+        try {
+            System.out.println(Shop.parsePrice("120") + 1);
+            Shop.checkStock(1);
+            Shop.parsePrice("abc");
+        } catch (NumberFormatException e) { System.out.println("読めない " + e.getMessage());
+        } catch (Exception e) { System.out.println("ここには来ない " + e); }
+        // Dict と Set
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        counts.put("tea", 3);
+        System.out.println(Shop.addAll(counts) + " " + Shop.lengths(List.of("a", "bb", "c")).get(1).get(1) + " " + Shop.uniq(List.of(3, 1, 3)).contains(1));
+        Stock st = new Stock(counts, Set.of("new"));
+        System.out.println(st.counts().get("tea") + " " + st.tags() + " " + st);
+        try { st.counts().put("x", 1); } catch (UnsupportedOperationException e) { System.out.println("変更できない"); }
+        try { Shop.checkStock(-1); } catch (Exception e) { System.out.println(e.getMessage()); }
     }
 }

@@ -18,6 +18,8 @@
 //
 //   窓がなくても、Game.advance で場面を進め、Game.render で絵にできる（テストに使う）。
 use `swing`
+use `math`
+use `random`
 use java.awt.*
 use java.awt.event.*
 use java.awt.image.BufferedImage
@@ -30,7 +32,6 @@ namespace Game {
 
     // ---------- 計算 ----------
 
-    let clamp@Double -> Double -> Double -> Double: { v, low, high | (low, (v, high) ~ java.lang.Math.min) ~ java.lang.Math.max }
 
     // 位置や速さ。+ - と、数との * / が使える
     let V2: [x@Double, y@Double] {
@@ -57,14 +58,6 @@ namespace Game {
         let contains@V2 -> Self -> Bool: { p, self | p$x >= $x && p$x < self$right && p$y >= $y && p$y < self$bottom }
     }
     let centered@V2 -> Double -> Double -> Rect: { c, w, h | (c$x - w / 2.0, c$y - h / 2.0, w, h) ~ Rect }
-
-    // 乱数。同じ種からは、いつも同じ値になる。次の値がほしいときは next を使う
-    let Dice: [seed@Long] {
-        let value@Self -> Double: { self | ($seed ~ java.util.SplittableRandom<Long>)$nextDouble<> }      // 0 以上 1 未満
-        let between@Double -> Double -> Self -> Double: { low, high, self | low + self$value * (high - low) }
-        let next@Self -> Self: { self | ($seed + 1L) ~ Self }
-    }
-    let dice@Unit -> Dice: { u | (unit ~ java.lang.System.nanoTime) ~ Dice }
 
     // ---------- 入力 ----------
 
@@ -107,8 +100,8 @@ namespace Game {
     let tone@Double -> Int -> Tone: { pitch, millis | (pitch, pitch, millis, 0.25) ~ Tone }
 
     let load@Tone -> Clip: { t |
-        let c: unit ~ AudioSystem.getClip<>
-        ((rate ~ toFloat, 8, 1, true, false) ~ AudioFormat, t$wave, 0, t$samples) ~ c$open
+        let c: (unit ~ AudioSystem.getClip<>)$get
+        (((rate ~ toFloat, 8, 1, true, false) ~ AudioFormat, t$wave, 0, t$samples) ~ c$open)$get
         c
     }
     let replay@Clip -> Unit: { c |
@@ -171,7 +164,7 @@ namespace Game {
         }
     }
     // 色を薄くする。a は 0（見えない）から 1 まで
-    let fade@Color -> Double -> Color: { c, a | (c$getRed, c$getGreen, c$getBlue, ((a, 0.0, 1.0) ~ clamp) * 255.0 ~ toInt) ~ Color }
+    let fade@Color -> Double -> Color: { c, a | (c$getRed, c$getGreen, c$getBlue, ((a, 0.0, 1.0) ~ Math.clamp) * 255.0 ~ toInt) ~ Color }
 
     // ---------- 火花 ----------
 
@@ -183,9 +176,9 @@ namespace Game {
     let noSparks@Seq<Spark>: #()
     let noTrail@Seq<V2>: #()
     // at から n 個の粒を散らす
-    let burst@V2 -> Int -> Color -> Dice -> Seq<Spark>: { at, n, color, dice |
+    let burst@V2 -> Int -> Color -> Random -> Seq<Spark>: { at, n, color, dice |
         { i@Int |
-            let d: (dice$seed * 1000L + (i ~ toLong)) ~ Dice
+            let d: i ~ dice$branch
             let life: (0.25, 0.7) ~ d$next$between
             (at, (d$value * 360.0, (40.0, 320.0) ~ d$next$next$between) ~ polar, life, life, color) ~ Spark
         } ~ (0..<n)$map ~ collect
@@ -250,7 +243,7 @@ namespace Game {
         let frame@Long -> Self -> Unit: { t, self |
             let c: self$clock
             // 長く止まったあとに、まとめて進みすぎないようにする
-            let due: c$rest + (((t - c$last) / 1000000000.0, 0.0, 0.1) ~ clamp)
+            let due: c$rest + (((t - c$last) / 1000000000.0, 0.0, 0.1) ~ Math.clamp)
             let n: (due / step) ~ toInt
             ((t, due - n * step) ~ Time) ~ $time$set
             0..<n ~ for { i@Int | self$tick }
@@ -313,10 +306,10 @@ namespace Game {
         @java.lang.Runnable { impl let run: { self |
             var next@Long: unit ~ java.lang.System.nanoTime
             loop {
-                ({ (unit ~ java.lang.System.nanoTime) ~ $stage$frame } ~ Swing.Task) ~ EventQueue.invokeAndWait
+                (({ (unit ~ java.lang.System.nanoTime) ~ $stage$frame } ~ Swing.Task) ~ EventQueue.invokeAndWait)$get
                 next: (next + $gap, unit ~ java.lang.System.nanoTime) ~ java.lang.Math.max<Long, Long>
                 let wait: next - (unit ~ java.lang.System.nanoTime)
-                wait > 0L ~ if { wait ~ java.util.concurrent.TimeUnit.NANOSECONDS$sleep }
+                wait > 0L ~ if { (wait ~ java.util.concurrent.TimeUnit.NANOSECONDS$sleep)$get }
                 true
             }
             unit

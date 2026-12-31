@@ -19,7 +19,7 @@ object Operators {
     const val FILE = "operators"
 
     /** 演算子の trait と、そのメンバー */
-    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq", "Hash" to "hash")
+    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq", "Hash" to "hash", "At" to "at")
 
     /** @AutoHash: パーサーが、autoHash を呼ぶ Hash の実装に直す */
     const val AUTO_HASH = "AutoHash"
@@ -30,7 +30,7 @@ object Operators {
 
     /** 値 v の型が trait を実装しているか */
     private fun implements(v: Any, trait: String): Boolean =
-        v is CakeObject && v.type.ancestors().any { t -> t.initialize(); t.traits.any { it.source.operators && it.name == trait } }
+        v is CakeObject && v.type.ancestors().any { t -> t.initialize(); t.traits.any { it.source.operators && it.simpleName == trait } }
 
     private fun call(self: Any, member: String, vararg args: Any): Any {
         var f = (self as CakeObject).type.traitMember(member)
@@ -56,7 +56,7 @@ object Operators {
 
     /** 同じ enum の値で、enum の本体に @Eq があるか（違うバリアントどうしも、その eq で比べる）*/
     private fun sameEnumEq(l: CakeObject, r: CakeObject): Boolean =
-        l.type.enumOf != null && l.type.enumOf === r.type.enumOf && l.type.enumOf!!.base?.traits?.any { it.source.operators && it.name == "Eq" } == true
+        l.type.enumOf != null && l.type.enumOf === r.type.enumOf && l.type.enumOf!!.base?.traits?.any { it.source.operators && it.simpleName == "Eq" } == true
 
     /** Hash を実装した型の値のハッシュ値。Eq だけなら、等しい値で違う数にならないように 0。どちらもなければ null */
     fun hash(v: CakeObject): Int? = when {
@@ -81,6 +81,14 @@ object Operators {
         is IntProgression -> v.fold(1) { h, x -> 31 * h + hashOf(x) }
         else -> v.hashCode()
     }
+
+    fun adds(l: Any) = implements(l, "Add")
+
+    /** l#r を計算する。At を実装した型なら、その at の値。使えなければ null */
+    fun at(l: Any, r: Any): Any? = if (implements(l, "At")) call(l, "at", r) else null
+
+    /** Dict のキーのハッシュ値。0 以上 2^30 未満にして、下の桁もよく混ぜる */
+    @JvmStatic fun keyHash(v: Any): Int { val h = hashOf(v) * -1640531527; return (h xor (h ushr 15)) and 0x3fffffff }
 
     /** Show を実装した型の値の文字列。実装していなければ null */
     fun show(v: CakeObject): String? = if (implements(v, "Show")) call(v, "show").toString() else null

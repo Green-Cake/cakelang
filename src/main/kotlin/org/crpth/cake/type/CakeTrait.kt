@@ -25,6 +25,9 @@ open class CakeTrait(
 
     override fun namespace(runtime: CakeRuntime) = ns
 
+    /** namespace の中で宣言していても、IO.Add ではなく Add */
+    val simpleName: String? get() = name?.substringAfterLast('.')
+
     val abstracts: List<String> get() = source.abstracts.map { it.first }
     open val defaults: List<String> get() = source.defaultNames
     val memberNames: Set<String> get() = (abstracts + defaults).toSet()
@@ -39,15 +42,19 @@ open class CakeTrait(
 
     /** この trait を実装した型の値なら受け取る */
     override fun coerce(v: Any): Any? {
+        if (source.box && (v is CakeMaybe || v is CakeResult)) return v
         val t = CakeRuntime.typeOf(v) as? CakeTypeObject ?: return null
         return if (t.implements(this)) v else null
     }
 
     override fun assignableFrom(type: CakeType): Boolean {
         if (type === this) return true
+        if (source.box) ((type as? CakeTypeObject)?.enumOf ?: type).source().let { if (it === BuiltinMaybe.node || it === BuiltinResult.node) return true }
         val t = (type as? CakeEnum)?.base ?: type
         return t is CakeTypeObject && t.implements(this)
     }
+
+    private fun CakeType.source() = (this as? CakeEnum)?.source
 
     override fun toString() = label
 }

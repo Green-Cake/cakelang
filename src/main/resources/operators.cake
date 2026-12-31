@@ -30,3 +30,6 @@ let Scale: trait {
 
 // 値を文字列にしたとき（outln や "" + a）の表し方
 let Show: trait { let show@Self -> String }
+
+// a#k … k ~ a$at。なければエラーにする
+let At<K!, V!>: trait { let at@K! -> Self -> V! }

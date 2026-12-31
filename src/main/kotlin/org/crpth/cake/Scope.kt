@@ -18,7 +18,10 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
     /** 今ある名前のほかは、宣言し直せるようにする（CakeSession のファイル直下）*/
     fun fixNames() { fixed = vars.keys.toSet() }
 
-    private fun replaceable(name: String) = fixed?.let { name !in it } == true
+    /** 1回だけ宣言し直せる組み込みの名前（Result と try）*/
+    var weak: MutableSet<String>? = null
+
+    private fun replaceable(name: String) = weak?.remove(name) == true || fixed?.let { name !in it } == true
 
     fun declare(name: String, v: Variable) {
         if (vars.containsKey(name) && !replaceable(name)) throw RuntimeException("変数が既に宣言されています: $name")
@@ -46,6 +49,9 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
         }
 
     }
+
+    /** ほかのスコープの変数を、そのまま置く */
+    fun adopt(name: String, v: IVariable) { vars[name] = v }
 
     fun find(name: String): IVariable? = vars[name] ?: parent?.find(name)
 

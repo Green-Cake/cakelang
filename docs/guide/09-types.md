@@ -158,6 +158,19 @@ let sound@Animal -> String: { a |
 
 値の種類で分けるだけなら、[オーバーロード](02-functions.md#オーバーロード)や [enum](06-enum-and-match.md) のほうが短く書けます。
 
+## 型を値として渡す
+
+型の名前は、引数に渡せます。受け取る側は `Type<T!>` と書くと、渡した型から `T!` が決まります。Java の `Class<T>` に当たります。
+
+```cake
+use `json`
+
+let P: [x@Int]
+let load@Type<T!> -> String -> Result<T!>: { t, s | (s, t) ~ Json.read }
+((P, "{\"x\": 5}") ~ load)$get$x + 1 ~ outln
+// => 6
+```
+
 ## 型検査をしないモード
 
 `run`、`check`、`jar` は、実行の前にプログラム全体の型を検査します。`itr` は型を検査せずに動かします。書きかけのコードを試すのに使えますが、`itr` で動いても `run` で型エラーになることがあります。

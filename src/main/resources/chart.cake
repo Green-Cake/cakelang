@@ -106,7 +106,7 @@ namespace Plot {
 
     // ---------- 色 ----------
 
-    let rgb: { hex | ((hex, 16) ~ java.lang.Integer.parseInt) ~ Color }
+    let rgb: { hex | ((hex, 16) ~ java.lang.Integer.parseInt)$get ~ Color }
     let alpha: { c, a | (c$getRed, c$getGreen, c$getBlue, a) ~ Color }
     let mix: { a, b, t0 |
         let t: (0.0, (1.0, t0) ~ M.min) ~ M.max
@@ -382,14 +382,14 @@ let IImage: trait {
         let file: p ~ File
         let dir: file$getAbsoluteFile$getParentFile
         dir != unit ~ if { dir$mkdirs }
-        let ok: (self$render, format, file) ~ javax.imageio.ImageIO.write
+        let ok: ((self$render, format, file) ~ javax.imageio.ImageIO.write)$get
         ok ~ if { p } { panic { "画像を書き出せませんでした: " + p } }
     }
 
     // PNG のバイト列
     let toPng: { self |
         let o: unit ~ ByteArrayOutputStream
-        (self$render, "png", o) ~ javax.imageio.ImageIO.write
+        ((self$render, "png", o) ~ javax.imageio.ImageIO.write)$get
         o$toByteArray
     }
 }

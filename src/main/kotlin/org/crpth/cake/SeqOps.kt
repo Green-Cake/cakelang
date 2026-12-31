@@ -89,21 +89,6 @@ object SeqOps {
         while (it.hasNext()) acc = call2(g, acc, it.next())
         return maybe(acc)
     }
-    // (キー, その要素の Seq) の Seq。キーは最初に出てきた順
-    @JvmStatic fun groupBy(f: Any, self: Any): Any {
-        val g = fn(f)
-        val groups = LinkedHashMap<Any, MutableList<Any>>()
-        for (x in seq(self)) groups.getOrPut(g.run(x)) { ArrayList() } += x
-        return CakeSeq(groups.map { (k, v) -> CakeSeq(listOf(k, CakeSeq(v))) })
-    }
-    // (キー, 個数) の Seq。キーは最初に出てきた順
-    @JvmStatic fun countBy(f: Any, self: Any): Any {
-        val g = fn(f)
-        val counts = LinkedHashMap<Any, Int>()
-        for (x in seq(self)) counts.merge(g.run(x), 1, Int::plus)
-        return CakeSeq(counts.map { (k, n) -> CakeSeq(listOf(k, n)) })
-    }
-
     // ---- 集計 ----
     @JvmStatic fun sum(self: Any): Any = seq(self).fold(0 as Number) { acc, x -> acc.plus(x as? Number ?: throw RuntimeException("数ではありません: $x")) }
     @JvmStatic fun mean(self: Any): Any {
@@ -132,7 +117,7 @@ object SeqOps {
         "sort" to one(::sort), "sortDesc" to one(::sortDesc), "sortBy" to two(::sortBy), "sortByDesc" to two(::sortByDesc),
         "map" to two(::map), "mapIndexed" to two(::mapIndexed), "flatMap" to two(::flatMap), "filter" to two(::filter),
         "each" to two(::each), "count" to two { a: Any, b: Any -> count(a, b) }, "any" to two(::any), "all" to two(::all), "find" to two(::find),
-        "fold" to three(::fold), "reduce" to two(::reduce), "groupBy" to two(::groupBy), "countBy" to two(::countBy),
+        "fold" to three(::fold), "reduce" to two(::reduce), 
         "sum" to one(::sum), "mean" to one(::mean), "min" to one(::min), "max" to one(::max), "join" to two(::join),
     )
 }

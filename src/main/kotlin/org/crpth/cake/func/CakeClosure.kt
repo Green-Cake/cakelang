@@ -9,6 +9,11 @@ import org.crpth.cake.node.NodeFunction
 import org.crpth.cake.node.ReturnSignal
 import org.crpth.cake.node.evalAt
 import org.crpth.cake.compile.erase
+import org.crpth.cake.type.Boxes
+import org.crpth.cake.type.BuiltinResult
+import org.crpth.cake.type.ResultGuard
+import org.crpth.cake.type.ResultType
+import org.crpth.cake.type.boxType
 
 class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, private val captured: Scope) : CakeFunction, TailCapable  {
 
@@ -19,18 +24,26 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
     override fun run(arg: Any): Any = trampoline(runTail(arg))
 
     private var paramTypeCache: org.crpth.cake.type.CakeType? = null
-    private fun paramType() = node.paramType?.let { te -> paramTypeCache ?: te.erase(runtime).also { paramTypeCache = it } }
+    /** 本体の最後の式 */
+    val last get() = node.block.children.lastOrNull()
 
-    /** 戻り値の型が Maybe のとき、結果を包む */
+    private fun paramType() = paramTypeCache ?: node.paramType?.erase(runtime)?.also { paramTypeCache = it }
+        ?: node.boxParam?.let { te -> te.boxType(runtime).also { if (it == null) node.boxParam = null; paramTypeCache = it } }
+
+    /** 戻り値の型が Maybe や Result のとき、結果を包む関数 */
     private var boxCache: ((Any) -> Any)? = null
-    private fun boxed(v: Any): Any {
-        val te = node.resultType ?: return v
-        val box = boxCache ?: te.erase(runtime).let { t ->
-            { x: Any -> t.coerce(x) ?: throw RuntimeException("型が合いません: 関数の値は ${t.label} ですが ${CakeRuntime.typeOf(x).label} でした") }
-        }.also { boxCache = it }
+    private fun resultBox(): ((Any) -> Any)? {
+        boxCache?.let { return it }
+        val te = node.resultType ?: node.boxResult ?: return null
+        val t = te.boxType(runtime)
+        if (t == null) { node.boxResult = null; return null }
+        val box = { x: Any -> t.coerce(x) ?: throw RuntimeException("型が合いません: 関数の値は ${t.label} ですが ${CakeRuntime.typeOf(x).label} でした") }
+        return (if (t is ResultType) ResultGuard(box) else box).also { boxCache = it }
+    }
+    private fun boxed(v: Any, box: ((Any) -> Any)?): Any {
+        if (box == null) return v
         if (v !is TailCall) return box(v)
-        v.box = box
-        return v
+        return Boxes.attach(v, box)
     }
 
     override fun runTail(arg: Any): Any {
@@ -41,6 +54,7 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
         frame.returnable = node.param !is CakeArgument.Void
         frame.running = true
         runtime.scope = frame
+        var box: ((Any) -> Any)? = null
         try {
 
             when(val p = node.param) {
@@ -59,15 +73,19 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
                     frame.declare(PARAMETER_DEFAULT_NAME, Variable(false, CakeRuntime.typeOf(a), a))
                 }
             }
+            box = resultBox()
             val result = node.block.evalAt(runtime)
             if(result is TailCall) {
                 result.popped = frame
                 frame.tailExited = true
             }
-            return boxed(result)
+            return boxed(result, box)
 
         } catch (e: ReturnSignal) {
-            if (e.target === frame) return boxed(e.value)
+            if (e.target === frame) return boxed(e.value, box)
+            throw e
+        } catch (e: Exception) {
+            if (box is ResultGuard) return BuiltinResult.failure(e) // 戻り値の型が Result の関数
             throw e
         } finally {
             frame.running = false

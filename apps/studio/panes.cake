@@ -79,7 +79,7 @@ let Console: [area@JTextPane] {
         let style: unit ~ SimpleAttributeSet
         (style, color) ~ StyleConstants.setForeground
         let doc: $area$getDocument
-        (doc$getLength, s, style) ~ doc$insertString
+        ((doc$getLength, s, style) ~ doc$insertString)$get
         doc$getLength ~ $area$setCaretPosition
         unit
     }

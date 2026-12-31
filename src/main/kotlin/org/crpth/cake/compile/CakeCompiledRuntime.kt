@@ -428,16 +428,21 @@ object CakeRT {
 
     @JvmStatic fun maybeNull(): Any = BuiltinMaybe.nullValue
 
-    private val boxers = java.util.concurrent.ConcurrentHashMap<String, (Any) -> Any>()
-
-    /** 型が Maybe の引数や戻り値。kind は中身の数の型の名前（数でなければ ""）。末尾呼び出しなら、その結果を包む */
+    /** 型が Maybe などの引数や戻り値。kind は包み方（Boxes）。末尾呼び出しなら、その結果を包む */
     @JvmStatic fun boxMaybe(v: Any, kind: String): Any {
-        if (v is CakeMaybe) return v
-        if (kind.isEmpty()) return BuiltinMaybe.boxResult(v)
-        val box = boxers.getOrPut(kind) { val c = ST.classOfName(kind); { x: Any -> BuiltinMaybe.box(x, c) } }
-        if (v is TailCall) { v.box = box; return v }
-        return box(v)
+        return Boxes.box(v, kind)
     }
+
+    /** Box を実装した型（番号で表の定義を引く）を含む箱詰め */
+    @JvmStatic fun boxUser(v: Any, kind: String, rt: CakeRuntime, nodes: Array<Any?>): Any = Boxes.boxUser(v, kind) { i ->
+        rt.boxTypes[(nodes[i] as NodeRecordType).fields] ?: throw RuntimeException("型がまだ定義されていません")
+    }
+
+    /** throws の付いた Java のメソッドの値と例外 */
+    @JvmStatic fun resultValue(v: Any): Any = BuiltinResult.value(v)
+    @JvmStatic fun resultFailure(e: Throwable): Any = BuiltinResult.failure(e)
+
+    @JvmStatic fun dropped(v: Any?, rt: CakeRuntime, node: Any) { if (v is ResultError || v is MaybeValue) Boxes.dropped(v, rt, node) }
 
     // ---- レコードのコピー ----
 
@@ -1009,13 +1014,13 @@ object CakeLinker {
                     NodeNamespace(n.name, CompiledNode(UnitRef { entry.unit(i) })).also { it.pos = n.pos }
                 is NodeRecordType -> if (n.body == null && n.parent == null) null else
                     NodeRecordType(n.fields, CompiledNode(if (n.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(i) }),
-                        n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos }
+                        n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos; it.boxes = n.boxes }
                 is NodeEnum -> n.compiled { r -> // バリアントと共通のメンバーの本体は、コンパイル済みのものにする
                     if (r.body == null && n.base == null) r
-                    else NodeRecordType(r.fields, CompiledNode(if (r.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(p.index[r]!!) }), r.impls, r.implArgs).also { it.pos = r.pos }
+                    else NodeRecordType(r.fields, CompiledNode(if (r.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(p.index[r]!!) }), r.impls, r.implArgs).also { it.pos = r.pos; it.boxes = r.boxes }
                 }
                 is NodeTrait ->
-                    NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.operators = n.operators }.also { it.pos = n.pos }
+                    NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.operators = n.operators; it.box = n.box }.also { it.pos = n.pos }
                 is NodeUse -> {
                     val t = p.useTarget[n]!!
                     UseInfo(t, UnitRef { entry.fileUnit(t) }, p.files[t].display.takeIf { it.startsWith("<PRELUDE ") })
@@ -1131,7 +1136,7 @@ abstract class FastFn(
 
 /** 組み込みの型の名前だけでできた型注釈は、ランタイムごとに1回だけ消去する */
 object TypeCache {
-    private val builtinNames = setOf("Int", "Double", "String", "Bool", "Unit", "Seq", "Dyn", "Map", "Maybe", "Function", "Long", "Float", "Short", "Byte", "Char")
+    private val builtinNames = setOf("Int", "Double", "String", "Bool", "Unit", "Seq", "Dyn", "Maybe", "Function", "Long", "Float", "Short", "Byte", "Char")
     private val cache = java.util.IdentityHashMap<TypeExpr, Pair<CakeRuntime, CakeType>>()
 
     private fun simple(t: TypeExpr): Boolean = when (t) {

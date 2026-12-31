@@ -43,7 +43,7 @@ namespace IO {
 
     // path: absolute or relative path of the target file.
     let streamLines: { path |
-        let reader: path ~ File ~ FileReader ~ BufferedReader
+        let reader: (path ~ File ~ FileReader)$get ~ BufferedReader
         reader$lines
     }
 
@@ -52,16 +52,16 @@ namespace IO {
     // lines の各要素を 1 行ずつ書く（上書き）
     let PrintWriter: java.io.PrintWriter<String>
     let writeLines: { path, lines |
-        let w: path ~ PrintWriter
+        let w: (path ~ PrintWriter)$get
         lines ~ for { l | (l ~ str) ~ w$println<String> }
         w$close
         unit
     }
 
     // ファイル全体を 1 つの文字列として読み書きする（UTF-8）
-    let readText: { path | (path ~ File)$toPath ~ java.nio.file.Files.readString }
+    let readText: { path | ((path ~ File)$toPath ~ java.nio.file.Files.readString)$get }
     let writeText: { path, text |
-        let w: path ~ PrintWriter
+        let w: (path ~ PrintWriter)$get
         (text ~ str) ~ w$print<String>
         w$close
         unit

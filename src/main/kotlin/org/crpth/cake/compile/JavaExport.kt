@@ -54,7 +54,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
         for (n in p.declared) if (checker.global(n)?.let { prune(it.scheme.ty) } is TTypeValue) classNames += "$pkg.$n"
         for (f in p.files) {
             val library = f.display.startsWith("<")
-            if (library && "operators" in f.display) continue // Eq や Add の interface は、内部の名前のまま
+            if (library && ("operators" in f.display || "dict.cake" in f.display)) continue // Eq や Add の interface は、内部の名前のまま。Dict と Set は Map と Set になる
             for (n in f.ast.children) {
                 val declared = when (n) {
                     is NodeVarDecl -> listOf(n.name)
@@ -147,7 +147,9 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             }
             is TFun -> { val a = of(t.p); val b = of(t.r); JT(CD_FUNCTION, "Ljava/util/function/Function<${a.boxedSig}${b.boxedSig}>;", "F${a.conv}${b.conv}") }
             is TParam -> subst[t]?.let(::of) ?: JT(CD_Object, "T${variable(t)};", "D")
-            is TRec -> named(t.def.node, t.args, CakeLinker::recordClassName)
+            is TRec -> if (isDictFile(t.def.node) && t.def.name == "Dict") { val k = of(t.args[0]); val v = of(t.args[1]); JT(CD_MAP, "Ljava/util/Map<${k.boxedSig}${v.boxedSig}>;", "M${k.conv}${v.conv}") }
+                else if (isDictFile(t.def.node) && t.def.name == "Set") of(t.args[0]).let { JT(CD_SET, "Ljava/util/Set<${it.boxedSig}>;", "S${it.conv}") }
+                else named(t.def.node, t.args, CakeLinker::recordClassName)
             is TTrait -> if (t.isSelf && self != null) of(self) else named(t.def.node, t.args, CakeCompiler::traitIfaceName)
             is TEnum ->
                 if (t.def.node != null && t.def.node in p.index) named(t.def.node, t.args, CakeCompiler::enumIfaceName)
@@ -158,6 +160,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             is TTypeValue, is TNs -> opaque()
             is TMeta, TDyn -> any()
         }
+        private fun isDictFile(n: INode?) = n?.pos?.file == "<PRELUDE dict.cake>"
         private fun any() = JT(CD_Object, CD_Object.descriptorString(), "D")
         private fun opaque() = JT(CD_Object, CD_Object.descriptorString(), ".")
         fun named(node: INode?, args: List<Ty>, nameOf: (String, Int, ProgramAst) -> String): JT {
@@ -176,7 +179,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
     private inner class Methods(val cb: ClassBuilder, val iface: Boolean) {
         val done = HashSet<String>()
 
-        fun add(name: String, static: Boolean, ps: List<JT>, paramNames: List<String?>, ret: JT, vars: String, code: (CodeBuilder) -> Unit) {
+        fun add(name: String, static: Boolean, ps: List<JT>, paramNames: List<String?>, ret: JT, vars: String, throws: Boolean = false, code: (CodeBuilder) -> Unit) {
             val jname = if (name in RESERVED || javax.lang.model.SourceVersion.isKeyword(name)) name + "_" else name
             if (!isJavaName(jname)) return
             val desc = MethodTypeDesc.of(if (ret.void) CD_void else ret.desc, ps.map { it.desc })
@@ -184,6 +187,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             cb.withMethod(jname, desc, ClassFile.ACC_PUBLIC or if (static) ClassFile.ACC_STATIC else 0) { mb ->
                 mb.with(SignatureAttribute.of(MethodSignature.parseFrom(vars + ps.joinToString("", "(", ")") { it.sig } + if (ret.void) "V" else ret.sig)))
                 if (ps.isNotEmpty()) mb.with(parameterNames(paramNames, ps.size))
+                if (throws) mb.with(java.lang.classfile.attribute.ExceptionsAttribute.ofSymbols(ClassDesc.of("java.lang.Exception")))
                 mb.withCode(code)
             }
         }
@@ -205,11 +209,13 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
 
         private fun invoke(name: String, static: Boolean, params: List<Ty>, r: Ty, ctx: Ctx, decl: NodeVarDecl?, head: (CodeBuilder) -> Unit) {
             val all = params.map(ctx::of)
-            val ret = ctx.of(r)
+            // Result<T> を返す関数は、Java では T を返し、失敗なら例外を投げる
+            val inner = (prune(r) as? TEnum)?.takeIf { it.def.name == "Result" && it.def.node !in p.index }?.args?.first()
+            val ret = ctx.of(inner ?: r)
             val shown = all.withIndex().filter { !it.value.void } // Unit の引数は、Java では受け取らない
             val pnames = paramNames(decl)
-            val conv = all.joinToString("") { it.conv } + ret.conv
-            add(name, static, shown.map { it.value }, shown.map { pnames.getOrNull(it.index) }, ret, ctx.declare()) { c ->
+            val conv = all.joinToString("") { it.conv } + (if (inner != null) "R" else "") + ret.conv
+            add(name, static, shown.map { it.value }, shown.map { pnames.getOrNull(it.index) }, ret, ctx.declare(), inner != null) { c ->
                 head(c)
                 c.loadConstant(conv as ConstantDesc)
                 pack(c, shown.map { it.value }, if (static) 0 else 1)
@@ -403,7 +409,8 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
                     if (s.desc == t.desc && t.conv == ".") { c.return_(t.prim?.tk ?: TypeKind.REFERENCE); return@add }
                     ST.ofDesc(s.desc)?.let { c.boxPrim(it) }
                     c.loadConstant(t.conv as ConstantDesc)
-                    c.invokestatic(CD_API, "result", MethodTypeDesc.of(CD_Object, CD_Object, CD_String))
+                    c.aload(0); c.checkcast(CD_CAKEOBJECT)
+                    c.invokestatic(CD_API, "result", MethodTypeDesc.of(CD_Object, CD_Object, CD_String, CD_CAKEOBJECT))
                     giveBack(c, t)
                 }
             }
@@ -478,7 +485,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
                         val next = load(c, ps[j], slot)
                         val k = ps[j].prim
                         if (k != null) c.boxPrim(k)
-                        else { c.loadConstant(ps[j].conv as ConstantDesc); c.invokestatic(CD_API, "field", MethodTypeDesc.of(CD_Object, CD_Object, CD_String)) }
+                        else { c.loadConstant(ps[j].conv as ConstantDesc); c.loadConstant(cdEntry); c.invokestatic(CD_API, "field", MethodTypeDesc.of(CD_Object, CD_Object, CD_String, CD_Class)) }
                         return next
                     }
                     c.aload(0); type()
@@ -506,6 +513,8 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
         private val CD_TYPE = ClassDesc.of(CakeTypeObject::class.java.name)
         private val CD_CAKEOBJECT = ClassDesc.of(CakeObject::class.java.name)
         private val CD_FUNCTION = ClassDesc.of("java.util.function.Function")
+        private val CD_MAP = ClassDesc.of("java.util.Map")
+        private val CD_SET = ClassDesc.of("java.util.Set")
         private val CD_OPTIONAL = ClassDesc.of("java.util.Optional")
 
         /** Object と、ランタイムのクラスのメソッドと重なる名前（_ を付ける）*/

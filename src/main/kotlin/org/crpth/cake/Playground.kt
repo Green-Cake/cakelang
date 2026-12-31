@@ -34,7 +34,7 @@ object Playground {
         }
         val watch = CallWatch {
             flush()
-            if (pause()) { stopped = true; throw RuntimeException(STOPPED) }
+            if (pause()) { stopped = true; throw StopSignal(STOPPED) }
         }
         rt.watch = watch
         return try {

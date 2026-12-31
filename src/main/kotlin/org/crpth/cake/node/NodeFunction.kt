@@ -18,6 +18,10 @@ class NodeFunction(
     /** 戻り値を Maybe に包む必要があるとき、その型（passTypes）*/
     var resultType: TypeExpr? = null
 
+    /** trait Box を実装した型かもしれない、引数と戻り値の型（passTypes）。違うと分かれば null にする */
+    var boxParam: TypeExpr? = null
+    var boxResult: TypeExpr? = null
+
 
     /** 書いた引数の数（{ x, y | … } なら 2。{ x | { y | … } } は 1）*/
     var arity = 1

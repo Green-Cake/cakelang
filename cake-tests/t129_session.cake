@@ -38,3 +38,12 @@ let t: ("] " ~ Printer) ~ CakeSession
 ("x", "b.cake") ~ t$eval ~ outln                // ほかのセッションの変数は見えない
 #(3, 1)$sort ~ outln                            // 元のプログラムの Seq と Maybe は変わらない
 (#(3, 1)$max ? 0) ~ outln
+// セッションの Seq に足したメンバーと Dict は、呼び出し元のものと混ざらない
+#(1, 2, 3)$groupBy { x | x % 2 } ~ outln
+"#(1, 2, 3)$groupBy { x | x % 2 }" ~ go
+"namespace Seq { let mine: { self | self$size } }\n#(1, 2)$mine" ~ go
+"(#(1, 2) ~ Set.of)$groupBy { x | x } + #(3: #(3))" ~ go
+let s2: ("2> " ~ Printer) ~ CakeSession
+("[\"a,b\", \"1,2\"]" ~ { x | "let df: #(\"a,b\", \"1,2\") ~ IO.readCsv\ndf$rowCount" }, "b.cake") ~ s2$eval ~ outln
+("#(\"k\": 1)#\"k\"", "b.cake") ~ s2$eval ~ outln
+("use `dataframe`\n(df, DataFrame) ~ is", "b.cake") ~ s2$eval ~ outln

@@ -26,6 +26,11 @@ class SeqTrait(private val rt: CakeRuntime, scope: Scope) : CakeTrait(rt, scope,
 
     init { name = NAME }
 
+    /** 並べて使うランタイム（CakeSession など）が足したメンバーは、そのランタイムだけのもの。ほかは元のランタイムのものを使う */
+    override fun namespace(runtime: CakeRuntime) = if (runtime === rt || !runtime.guest) super.namespace(runtime) else runtime.seqNamespace
+
+    internal val sharedNamespace get() = super.namespace(rt).also { it.owner = rt }
+
     override val defaults: List<String>
         get() = namespace(rt).scope.localNames().filter { it != "Self" && it !in abstracts }
 
@@ -34,7 +39,7 @@ class SeqTrait(private val rt: CakeRuntime, scope: Scope) : CakeTrait(rt, scope,
 
     /** 型 t が Seq を実装していれば、既定の実装 member */
     fun defaultFor(t: CakeType, member: String): Any? =
-        if (t is CakeTypeObject && t.implements(this)) namespace(rt).find(rt, member) else null
+        if (t is CakeTypeObject && t.implements(this)) (t.runtime ?: rt).let { namespace(it).find(it, member) } else null
 
     companion object {
         const val NAME = "Seq"

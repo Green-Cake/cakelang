@@ -3,6 +3,8 @@
 // 場面は Title → Match → Over の順に移り、Match の途中で Paused に移れる。
 // 戻る先は、場面の値をそのまま持っておく（Match の home は、始めたときの Title）。
 use `game`
+use `math`
+use `random`
 use java.awt.Color
 
 namespace PonPon {
@@ -82,7 +84,7 @@ namespace PonPon {
     let Ball: [at@Game.V2, speed@Game.V2]
 
     // 中央から side（-1.0 は左、1.0 は右）へ打ち出すボール
-    let serve@Double -> Game.Dice -> Ball: { side, dice |
+    let serve@Double -> Random -> Ball: { side, dice |
         let v: ((-28.0, 28.0) ~ dice$between, serveSpeed) ~ Game.polar
         ((h / 2.0) ~ middle, (v$x * side, v$y) ~ Game.V2) ~ Ball
     }
@@ -93,13 +95,13 @@ namespace PonPon {
         level@Level, home@Game.Scene,
         left@Double, right@Double, ball@Ball, wait@Double,
         leftPoint@Int, rightPoint@Int, aim@Double,
-        tail@Seq<Game.V2>, sparks@Seq<Game.Spark>, noise@Seq<Game.Tone>, dice@Game.Dice
+        tail@Seq<Game.V2>, sparks@Seq<Game.Spark>, noise@Seq<Game.Tone>, dice@Random
     ] {
         let leftPaddle@Self -> Game.Rect: { self | ((margin + paddleW / 2.0, $left) ~ Game.V2, paddleW, paddleH) ~ Game.centered }
         let rightPaddle@Self -> Game.Rect: { self | ((w - margin - paddleW / 2.0, $right) ~ Game.V2, paddleW, paddleH) ~ Game.centered }
 
         // 高さ y のパドルを d だけ動かす
-        let slide@Double -> Double -> Self -> Double: { y, d, self | (y + d, paddleH / 2.0, h - paddleH / 2.0) ~ Game.clamp }
+        let slide@Double -> Double -> Self -> Double: { y, d, self | (y + d, paddleH / 2.0, h - paddleH / 2.0) ~ Math.clamp }
 
         let movePaddles@Game.Input -> Self -> Self: { i, self |
             let ws: ("W", "S") ~ i$axis
@@ -109,12 +111,12 @@ namespace PonPon {
                 Human => self ~ [left: ($left, ws * reach) ~ self$slide, right: ($right, arrows * reach) ~ self$slide]
                 Computer[speed, _] => {
                     // 1 人のときは、どちらのキーでも動かせる
-                    let mine: (ws + arrows, -1.0, 1.0) ~ Game.clamp
+                    let mine: (ws + arrows, -1.0, 1.0) ~ Math.clamp
                     let limit: speed * i$dt
                     // ボールが来るまでは中央で待つ
                     let coming: $ball$speed$x > 0.0 && $ball$at$x > w * 0.4
                     let target: coming ~ if { $ball$at$y + $aim } { h / 2.0 }
-                    self ~ [left: ($left, mine * reach) ~ self$slide, right: ($right, (target - $right, -limit, limit) ~ Game.clamp) ~ self$slide]
+                    self ~ [left: ($left, mine * reach) ~ self$slide, right: ($right, (target - $right, -limit, limit) ~ Math.clamp) ~ self$slide]
                 }
             }
         }
@@ -128,7 +130,7 @@ namespace PonPon {
             let l: self$leftPaddle
             let r: self$rightPaddle
             // この 1 コマで、パドルの表の面を越えたか（速くてもすり抜けない）
-            let meets: { y@Double | ((to$y - y) ~ java.lang.Math.abs) <= paddleH / 2.0 + radius }
+            let meets: { y@Double | ((to$y - y) ~ Math.abs) <= paddleH / 2.0 + radius }
             v$x < 0.0 && from$x - radius >= l$right && to$x - radius < l$right && ($left ~ meets) ~ if {
                 ((l$right + radius, to$y) ~ Game.V2, $left, 1.0, blue) ~ kept$bounce
             } {
@@ -148,8 +150,8 @@ namespace PonPon {
         }
         // 高さ y のパドルで跳ね返す。端に当てるほど急な角度になり、打つたびに速くなる
         let bounce@Game.V2 -> Double -> Double -> Color -> Self -> Self: { at, y, side, color, self |
-            let off: ((at$y - y) / (paddleH / 2.0 + radius), -1.0, 1.0) ~ Game.clamp
-            let speed: ($ball$speed$length * 1.06, topSpeed) ~ java.lang.Math.min
+            let off: ((at$y - y) / (paddleH / 2.0 + radius), -1.0, 1.0) ~ Math.clamp
+            let speed: ($ball$speed$length * 1.06, topSpeed) ~ Math.min
             let v: (off * 52.0, speed) ~ Game.polar
             let slip: $level$rival ~ match { Human => 0.0; Computer[_, s] => s }
             self ~ [
@@ -215,14 +217,14 @@ namespace PonPon {
         }
     }
 
-    let newMatch@Level -> Game.Scene -> Game.Dice -> Match: { level, home, dice |
+    let newMatch@Level -> Game.Scene -> Random -> Match: { level, home, dice |
         let side: dice$next$value < 0.5 ~ if { -1.0 } { 1.0 }
         (level, home, h / 2.0, h / 2.0, (side, dice) ~ serve, 1.0, 0, 0, 0.0, Game.noTrail, Game.noSparks, Game.silence, dice$next$next) ~ Match
     }
 
     // ---------- タイトル ----------
 
-    let Title: [choice@Int, dice@Game.Dice, noise@Seq<Game.Tone>] {
+    let Title: [choice@Int, dice@Random, noise@Seq<Game.Tone>] {
         @Game.Scene {
             impl let update@Game.Input -> Self -> Game.Scene: { i, self |
                 // 遊ぶたびに違う展開になるように、待っている間も乱数を進める
@@ -252,5 +254,5 @@ namespace PonPon {
             }
         }
     }
-    let title@Game.Dice -> Title: { dice | (1, dice, Game.silence) ~ Title }
+    let title@Random -> Title: { dice | (1, dice, Game.silence) ~ Title }
 }

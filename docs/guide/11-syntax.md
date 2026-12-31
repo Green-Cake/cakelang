@@ -1,6 +1,6 @@
 # 11. 文法の一覧
 
-前: [モジュールと Java](10-modules-and-java.md) ・ [目次](../../README.md#文法ガイド)
+前: [モジュールと Java](10-modules-and-java.md) ・ 次: [文字列、JSON、通信](12-libraries.md) ・ [目次](../../README.md#文法ガイド)
 
 すべての構文を短くまとめたものです。くわしい説明は、リンク先の章にあります。
 
@@ -28,6 +28,7 @@
 |---|---|---|
 | `1` `1L` `1.5` `1.5f` `"文字列"` `true` `false` `unit` | リテラル | [基本](01-basics.md#リテラル) |
 | `#(a, b)` | 列 | [T? と Seq](05-maybe-and-seq.md#seq--変えられない列) |
+| `#(キー: 値, …)` | 変えられない表（`Dict`） | [T? と Seq](05-maybe-and-seq.md#dict-と-set) |
 | `[\| a, b; c, d \|]` | 行列（`matrix` が必要） | [enum と match](06-enum-and-match.md#行列のパターン) |
 | `{ 本体 }`、`{ a, b \| 本体 }`、`{ a@型 \| 本体 }` | 関数 | [関数](02-functions.md) |
 | `{ (a, b) \| 本体 }` | 引数を分解する関数 | [関数](02-functions.md#引数の分解) |
@@ -44,7 +45,7 @@
 | `[a: 式, b$c: 式]`、`T[a: 式]` | 一部を変えるコピー | [レコード](04-records.md#一部を変えたコピー) |
 | `xs#i` | 要素の取り出し | [T? と Seq](05-maybe-and-seq.md#seq--変えられない列) |
 | `a..b`、`a..<b` | 範囲 | [制御の流れ](03-control-flow.md#for-と範囲) |
-| `a ? b` | 値がなければ `b` | [T? と Seq](05-maybe-and-seq.md) |
+| `a ? b` | 値がないか、失敗なら `b` | [T? と Seq](05-maybe-and-seq.md) |
 | `match { パターン => 式 }` | パターンで分ける関数 | [enum と match](06-enum-and-match.md#match) |
 | `java.lang.Math`、`` `java.lang.Math` `` | Java のクラス | [モジュールと Java](10-modules-and-java.md#java-のクラスを使う) |
 
@@ -87,7 +88,7 @@
 | `!x` | `x ~ not` |
 | `+=`、`++` | `x: x + 1` |
 | ビット演算子 | なし |
-| `try` / `catch`、`throws` | [`T?`](05-maybe-and-seq.md) や enum。止めるだけなら [`panic`](03-control-flow.md#エラー) |
+| `try` / `catch`、`throws` | [`{ … } ~ try` と `Result<T>`](05-maybe-and-seq.md#result--失敗するかもしれない値)。止めるだけなら [`panic`](03-control-flow.md#エラー) |
 | `private` などのアクセス修飾子 | なし。すべて公開 |
 | 変えられるフィールド | [変えたコピー](04-records.md#一部を変えたコピー) |
 | キャスト `(T) x` | [`is` での絞り込み](09-types.md#is-と型の絞り込み) |

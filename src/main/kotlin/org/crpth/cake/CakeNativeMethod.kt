@@ -2,6 +2,7 @@ package org.crpth.cake
 
 import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.node.ReturnSignal
+import org.crpth.cake.type.BuiltinResult
 import org.crpth.cake.type.CakeType
 import org.crpth.cake.type.boxed
 import org.crpth.cake.type.canWiden
@@ -76,6 +77,23 @@ object JavaArgs {
             return search(k.superclass)
         }
         return search(owner) ?: m
+    }
+
+    private val throwing = java.util.concurrent.ConcurrentHashMap<java.lang.reflect.Executable, Boolean>()
+
+    /**
+     * throws の付いたメソッドかコンストラクタか（値は Result になる）。
+     * 親クラスのメソッドに付いていれば、上書きして throws を外したものも同じに扱う
+     * （インタプリタは値の実際のクラス、型検査は静的な型から調べるので、答えが変わらないように）
+     */
+    fun throwing(e: java.lang.reflect.Executable): Boolean = throwing.getOrPut(e) {
+        if (e.exceptionTypes.isNotEmpty()) return@getOrPut true
+        if (e !is Method || Modifier.isStatic(e.modifiers)) return@getOrPut false
+        // cake$super0$close … super$close
+        val name = if (e.name.startsWith("cake\$super")) e.name.substringAfter("super").substringAfter('$') else e.name
+        generateSequence(e.declaringClass.superclass) { it.superclass }.takeWhile { it != Any::class.java }.any { c -> // clone などは、Object のものを見ない
+            try { c.getDeclaredMethod(name, *e.parameterTypes).exceptionTypes.isNotEmpty() } catch (_: NoSuchMethodException) { false }
+        }
     }
 
     private fun open(c: Class<*>) = Modifier.isPublic(c.modifiers) && c.module.isExported(c.packageName)
@@ -252,11 +270,13 @@ class CakeNativeMethod(
 
     private fun invoke(m: Method, receiver: Any?, args: List<Any>): Any = try {
         val ps = m.parameterTypes
-        m.invoke(receiver, *Array(args.size) { toJavaArg(args[it], ps[it]) }) ?: Unit
+        val r = m.invoke(receiver, *Array(args.size) { toJavaArg(args[it], ps[it]) }) ?: Unit
+        if (JavaArgs.throwing(m)) BuiltinResult.value(r) else r
     } catch (e: InvocationTargetException) {
         val t = e.targetException
-        if (t is CakeError || t is ReturnSignal) throw t // Cake 側の例外と return は、そのまま通す
-        throw RuntimeException("${owner.simpleName}.$name が例外を投げました: $t", t)
+        if (JavaArgs.throwing(m)) BuiltinResult.failure(t)
+        else if (t is CakeError || t is ReturnSignal) throw t // Cake 側の例外と return は、そのまま通す
+        else throw JavaThrown("${owner.simpleName}.$name が例外を投げました: $t", t)
     } catch (e: ReflectiveOperationException) {
         throw RuntimeException("${owner.simpleName}.$name を呼べません: $e")
     }

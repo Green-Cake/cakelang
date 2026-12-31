@@ -6,9 +6,13 @@ const EXAMPLES = [
   ['records', 'レコード'],
   ['enum', 'enum と match'],
   ['maybe', 'T?（ないかもしれない値）'],
+  ['result', 'Result（失敗を受け止める）'],
   ['seq', '列（Seq）'],
+  ['dict', '表と集合（Dict と Set）'],
+  ['json', 'JSON'],
   ['traits', 'trait と演算子'],
   ['matrices', '行列'],
+  ['pi', '乱数で円周率'],
   ['typeerror', '型エラー'],
 ];
 const STORE = 'cake-playground-source';

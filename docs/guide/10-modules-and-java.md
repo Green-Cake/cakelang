@@ -129,7 +129,8 @@ sb ~ outln
 
 - Cake の関数を、Java の関数型 interface の場所へ直接は渡せません（[くわしく](07-traits.md#java-の-interface)）。
 - Java が返す `null` は、`unit` になります。
-- Java が投げた例外は受け止められません。`"12a" ~ java.lang.Integer.parseInt` の代わりに、`T?` を返す `tryInt` を使ってください。
+- `throws` の付いたメソッドとコンストラクタは [`Result`](05-maybe-and-seq.md#result--失敗するかもしれない値) を返します。例外を投げないと分かっているときは `$get` で取り出します。
+- `throws` のないメソッドが投げた例外は、`{ … } ~ try` で受け止めます。
 - Java のコレクションは、`~ seq` で Cake の列になります。
 
 ## Java から Cake を使う
@@ -188,6 +189,8 @@ public class Main {
 | enum | sealed interface と、入れ子のクラス。フィールドのないものは `Shape.Empty()` |
 | `namespace Util` | パッケージ `….util`。関数と変数は、その中の `Util` クラス |
 | `Seq<T>`、`T?`、`A -> B` | `List<T>`、`Optional<T>`、`Function<A, B>` |
+| `Dict<K, V>`、`Set<T>` | 変更できない `Map<K, V>`、`java.util.Set<T>` |
+| 戻り値の `Result<T>` | `T` を返す。失敗なら、もとの例外を投げる（`throws Exception`） |
 | 型引数 `T!` | ジェネリクス |
 
 - パッケージを省くと、ファイル名を小文字にしたもの（`shop`）になります。

@@ -14,6 +14,8 @@ class CakeNamespace(
     var validate: ((Set<String>) -> Unit)? = null
     /** 継承した型の namespace なら、親の型のもの（ここにないメンバーを探す）*/
     var parentNs: CakeNamespace? = null
+    /** 本体を実行するランタイム。null なら、最初に使ったもの（ほかのランタイムと共有する namespace では、持ち主を決めておく）*/
+    var owner: CakeRuntime? = null
     private val pending = ArrayDeque<INode>()
     @Volatile var initializing = false
         private set
@@ -36,7 +38,8 @@ class CakeNamespace(
     fun get(r: CakeRuntime, member: String, typeArgs: List<CakeType> = emptyList()): Any =
         tryGet(r, member, typeArgs) ?: throw RuntimeException("$fullName に '$member' はありません")
 
-    private fun initialize(r: CakeRuntime) {
+    fun initialize(user: CakeRuntime) {
+        val r = owner ?: user
         if (!ready) synchronized(r) { initializeNow(r) } // ほかのスレッドが初期化していれば、終わるのを待つ
     }
 

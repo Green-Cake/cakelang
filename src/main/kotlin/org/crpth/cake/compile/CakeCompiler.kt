@@ -223,7 +223,7 @@ object CakeCompiler {
         findDirects(checker, res, types, builtins)
 
         /** 領域（ファイル、namespace / 型の本体、スコープ方式の関数）: CompiledUnit.eval(CakeRuntime) */
-        fun regionUnit(name: String, body: INode, fs: FnScope) {
+        fun regionUnit(name: String, body: INode, fs: FnScope, fn: NodeFunction? = null) {
             if (name.startsWith("$prefix\$U")) unitIndices += name.removePrefix("$prefix\$U").toInt()
             out[name] = cf.build(ClassDesc.of(name)) { cb ->
                 cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
@@ -235,7 +235,7 @@ object CakeCompiler {
                     c.return_()
                 }
                 cb.withMethodBody("eval", MethodTypeDesc.of(CD_Object, CD_RUNTIME), ClassFile.ACC_PUBLIC) { c ->
-                    Gen(c, p, res, types, prefix, builtins, MethodCtx(fs, fs.jvm)).regionBody(body)
+                    Gen(c, p, res, types, prefix, builtins, MethodCtx(fs, fs.jvm)).regionBody(body, fn)
                 }
             }
         }
@@ -269,7 +269,7 @@ object CakeCompiler {
             when (n) {
                 is NodeFunction -> res.fnOf[n]?.let { fs ->
                     if (fs.fast) fastFn(CakeLinker.unitName(prefix, i), n, fs)
-                    else regionUnit(CakeLinker.unitName(prefix, i), n.block, fs)
+                    else regionUnit(CakeLinker.unitName(prefix, i), n.block, fs, n)
                 }
                 is NodeNamespace -> res.regionOf[n.body]?.let { regionUnit(CakeLinker.unitName(prefix, i), n.body, it) }
                 is NodeTrait -> {
@@ -360,6 +360,18 @@ object CakeCompiler {
                         }
                     }
                 }
+            }
+        }
+
+        // throws の付いた Java のメソッドの呼び出し: 値か例外を Result に包む static メソッド call
+        // （例外を受け止めるとスタックが空になるので、式の途中にその場で書けない）
+        for ((node, jc) in checker.javaCalls) {
+            if (!JavaArgs.throwing(jc.exec)) continue
+            val name = tryClassName(prefix, p.index[node] ?: continue)
+            out[name] = cf.build(ClassDesc.of(name)) { cb ->
+                cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
+                cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_FINAL or ClassFile.ACC_SUPER)
+                cb.withMethodBody("call", tryCallType(jc, prefix, p), ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC) { c -> tryCallBody(c, jc, prefix, p) }
             }
         }
 
@@ -529,6 +541,7 @@ object CakeCompiler {
     private val MT_CHILD_SCOPE = mt(CD_SCOPE, CD_SCOPE)
     private val MT_NATIVE_ERROR = mt(CD_RTEX, ClassDesc.of("java.lang.Throwable"), O)
     private val MT_NON_NULL = mt(O, O)
+    private val MT_FAILURE = mt(O, ClassDesc.of("java.lang.Throwable"))
     private val MT_SET_GLOBAL = mt(O, O, CD_RUNTIME, CD_int)
     private val MT_SET_GLOBAL_VAR = mt(O, O, CD_RUNTIME, CD_SCOPE, CD_String, CD_int)
     private val MT_VAR_GET = mt(O, O)
@@ -561,6 +574,53 @@ object CakeCompiler {
 
     private fun refClassName(prefix: String, nodeIndex: Int) = "$prefix\$J$nodeIndex"
 
+    private fun tryClassName(prefix: String, nodeIndex: Int) = "$prefix\$X$nodeIndex"
+
+    /** メソッドを持つクラス（super$m なら、親のメソッドをそのまま呼ぶメソッドのある、レコードのクラス）*/
+    private fun javaOwner(jc: JavaCall, prefix: String, p: ProgramAst): ClassDesc =
+        jc.superOf?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[it.node!!]!!, p)) } ?: jdesc(jc.exec.declaringClass)
+
+    private fun javaName(jc: JavaCall) = jc.superOf?.let { superBridgeName(it.ancestors().count() - 1, jc.exec.name) } ?: jc.exec.name
+
+    private fun tryCallType(jc: JavaCall, prefix: String, p: ProgramAst): MethodTypeDesc {
+        val self = if (jc.exec is Method && !Modifier.isStatic(jc.exec.modifiers)) listOf(javaOwner(jc, prefix, p)) else emptyList()
+        return MethodTypeDesc.of(CD_Object, *(self + jc.exec.parameterTypes.map { jdesc(it) }).toTypedArray())
+    }
+
+    private fun tryCallBody(c: CodeBuilder, jc: JavaCall, prefix: String, p: ProgramAst) {
+        val e = jc.exec
+        val od = javaOwner(jc, prefix, p)
+        val ps = e.parameterTypes.map { jdesc(it) }.toTypedArray()
+        c.trying({ b ->
+            if (e is Constructor<*>) { b.new_(od); b.dup() }
+            var slot = 0
+            for (t in tryCallType(jc, prefix, p).parameterList()) {
+                val k = TypeKind.from(t)
+                b.loadLocal(k, slot)
+                slot += k.slotSize()
+            }
+            when {
+                e is Constructor<*> -> b.invokespecial(od, INIT_NAME, MethodTypeDesc.of(ConstantDescs.CD_void, *ps))
+                else -> {
+                    val type = MethodTypeDesc.of(jdesc((e as Method).returnType), *ps)
+                    val iface = e.declaringClass.isInterface && jc.superOf == null
+                    if (Modifier.isStatic(e.modifiers)) b.invokestatic(od, e.name, type, iface)
+                    else if (iface) b.invokeinterface(od, e.name, type)
+                    else b.invokevirtual(od, javaName(jc), type)
+                    toCake(b, e.returnType)
+                }
+            }
+            b.invokestatic(CD_RT, "resultValue", mt(O, O))
+            b.areturn()
+        }, { cb -> cb.catching(ClassDesc.of("java.lang.Exception")) { h -> h.invokestatic(CD_RT, "resultFailure", MT_FAILURE); h.areturn() } })
+    }
+
+    /** スタックの Java の戻り値を Cake の値にする */
+    private fun toCake(c: CodeBuilder, t: Class<*>) {
+        if (t == Void.TYPE) c.invokestatic(CD_RT, "unit", MT_UNIT)
+        else ST.ofClass(t)?.let { c.boxPrim(it) } ?: c.invokestatic(CD_RT, "nonNull", MT_NON_NULL)
+    }
+
     /** スタックの k 個の Object を捕まえた、段 k の関数（CakeFunction）を作る */
     private fun indyStage(c: CodeBuilder, refClass: ClassDesc, k: Int) {
         val captured = List(k) { CD_Object }
@@ -574,7 +634,7 @@ object CakeCompiler {
     /** 引数1つで呼べて、戻り値がプリミティブのメソッドは、Java のメソッド参照（Type::m）そのものにできる */
     private fun isDirect(ref: JavaRef): Boolean {
         val m = ref.method
-        if (!m.returnType.isPrimitive || m.returnType == Void.TYPE) return false
+        if (!m.returnType.isPrimitive || m.returnType == Void.TYPE || JavaArgs.throwing(m)) return false
         // 数を取るものは、狭い型の値を広げて渡せるように s0 を通す
         return (ref.form == RefForm.STATIC && m.parameterCount == 1 && !isNumeric(m.parameterTypes[0])) ||
             (ref.form == RefForm.RECEIVER_LAST && m.parameterCount == 0)
@@ -626,6 +686,7 @@ object CakeCompiler {
                 ps.indices.forEach { conv(it + 1, ps[it]) }
             }
         }
+        val throwing = JavaArgs.throwing(m)
         c.trying({ b ->
             when {
                 Modifier.isStatic(m.modifiers) -> b.invokestatic(od, m.name, type, owner.isInterface)
@@ -634,15 +695,14 @@ object CakeCompiler {
             }
         }, { cb ->
             cb.catching(ClassDesc.of("java.lang.Exception")) { h ->
+                if (throwing) { h.invokestatic(CD_RT, "resultFailure", MT_FAILURE); h.areturn(); return@catching }
                 node(h)
                 h.invokestatic(CD_RT, "nativeError", MT_NATIVE_ERROR)
                 h.athrow()
             }
         })
-        when (val r = m.returnType) {
-            Void.TYPE -> c.invokestatic(CD_RT, "unit", MT_UNIT)
-            else -> ST.ofClass(r)?.let { c.boxPrim(it) } ?: c.invokestatic(CD_RT, "nonNull", MT_NON_NULL)
-        }
+        toCake(c, m.returnType)
+        if (throwing) c.invokestatic(CD_RT, "resultValue", mt(O, O))
         c.areturn()
     }
 
@@ -814,6 +874,8 @@ object CakeCompiler {
         val copyDefs: Map<NodeCopy, TRecordDef> = checker.copyDefs
         val boxSites: Map<INode, String> = checker.boxSites()
         val boxKind: (Ty?) -> String? = checker::boxKind
+        val guarded: Set<NodeFunction> = checker.guarded
+        val mayFail: (Ty?) -> Boolean = checker::mayFail
         val seqMembers: Map<NodeDollar, String> = checker.seqMembers
         val declOf = IdentityHashMap<VarInfo, NodeVarDecl>()
         val nodes = checker.nodeTypes
@@ -894,7 +956,7 @@ object CakeCompiler {
         }
 
         /** 領域のメソッド eval(CakeRuntime): 引数 0 = this, 1 = CakeRuntime。変数は名前でスコープに置く */
-        fun regionBody(n: INode) {
+        fun regionBody(n: INode, fn: NodeFunction? = null) {
             ctx.rtSlot = 1
             tables()
             if (ctx.fast) {
@@ -909,7 +971,17 @@ object CakeCompiler {
                 c.astore(slot)
                 ctx.local[v] = slot
             }
-            expr(n)
+            guard(fn) { expr(n); c.areturn() }
+        }
+
+        /** 戻り値の型が Result の関数の本体: 中で起きた例外を Error にして返す */
+        private fun guard(fn: NodeFunction?, body: () -> Unit) {
+            if (fn == null || fn !in types.guarded) { body(); return }
+            val from = c.newBoundLabel()
+            body()
+            val to = c.newBoundLabel()
+            c.exceptionCatch(from, to, c.newBoundLabel(), ClassDesc.of("java.lang.Exception"))
+            call("resultFailure", MT_FAILURE)
             c.areturn()
         }
 
@@ -928,8 +1000,7 @@ object CakeCompiler {
                 tailObjOk = true
                 fn.block.children.lastOrNull()?.let(::markTail)
             }
-            blockBody(fn.block)
-            c.areturn()
+            guard(fn) { blockBody(fn.block); c.areturn() }
         }
 
         /** 式の静的な型（型検査の結果。なければ定数から） */
@@ -1006,14 +1077,11 @@ object CakeCompiler {
             if (kind != null) {
                 allocBlockVars(body)
                 body.children.forEachIndexed { i, ch ->
-                    if (i < body.children.size - 1) { ignoreValue(ch); expr(ch); c.pop() }
+                    if (i < body.children.size - 1) { ignoreValue(ch); expr(ch); discard(ch) }
                     else primValue(ch, kind) { expr(ch) }
                 }
                 c.return_(kind.tk)
-            } else {
-                blockBody(body)
-                c.areturn()
-            }
+            } else guard(info.chain.last()) { blockBody(body); c.areturn() }
         }
 
         private fun idx(n: INode): Int = p.index[n] ?: error("索引にないノードです: ${n.javaClass.simpleName}")
@@ -1021,6 +1089,8 @@ object CakeCompiler {
         private fun recordClassFor(n: NodeRecordType): ClassDesc? = when {
             n === BuiltinMaybe.valueNode -> ClassDesc.of(MaybeValue::class.java.name)
             n === BuiltinMaybe.nullNode -> ClassDesc.of(MaybeNull::class.java.name)
+            n === BuiltinResult.valueNode -> ClassDesc.of(ResultValue::class.java.name)
+            n === BuiltinResult.errorNode -> ClassDesc.of(ResultError::class.java.name)
             else -> p.index[n]?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, it, p)) }
         }
         private fun k(n: INode) { c.aload(kSlot); c.loadConstant(cv(idx(n))); c.aaload() }
@@ -1285,10 +1355,20 @@ object CakeCompiler {
         // 式を1つ計算して、結果（Object）をスタックに積む
         fun expr(n: INode) {
             exprValue(n)
-            types.boxSites[n]?.let { boxMaybe(it) } // 関数の戻り値の型が Maybe
+            types.boxSites[n]?.let { boxMaybe(it) } // 関数の戻り値の型が Maybe など
         }
 
-        private fun boxMaybe(kind: String) { c.loadConstant(cv(kind)); call("boxMaybe", mt(O, O, CD_String)) }
+        private fun boxMaybe(kind: String) {
+            c.loadConstant(cv(kind))
+            if ('U' in kind) { rt(); c.aload(kSlot); call("boxUser", mt(O, O, CD_String, R, CD_OBJ_ARRAY)) } // Box を実装した型
+            else call("boxMaybe", mt(O, O, CD_String))
+        }
+
+        /** スタックの、文 n の値を捨てる。失敗した Result なら警告する */
+        private fun discard(n: INode?) {
+            if ((n is NodeCall || n is NodeDollar) && types.mayFail(types.nodes[n])) { rt(); k(n!!); call("dropped", mt(CD_void, O, R, O)) }
+            else c.pop()
+        }
 
         /** 型が Maybe の引数の値がスタックにあれば、包む */
         private fun boxParam(v: VarInfo) { types.boxKind(types.vars[v])?.let { boxMaybe(it) } }
@@ -1447,7 +1527,7 @@ object CakeCompiler {
                 n is NodeLogic -> logic(n)
                 n is AbsNodeBinaryOp && isCompare(n) -> condInt(n)
                 n is AbsNodeBinaryOp && arithmetic(n, kind) -> {}
-                types.javaCalls[n]?.let { (it.exec as? Method)?.returnType == kind.clazz } == true -> emitJavaCall(types.javaCalls[n]!!, n, kind)
+                types.javaCalls[n]?.let { (it.exec as? Method)?.returnType == kind.clazz && !JavaArgs.throwing(it.exec) } == true -> emitJavaCall(types.javaCalls[n]!!, n, kind)
                 directReturns(n, kind) -> emitDirectPrim(n, kind) // 再帰の fact など
                 types.javaFields[n]?.field?.type == kind.clazz && kind.clazz != null -> emitField(types.javaFields[n]!!, kind) // Int.MAX_VALUE など
                 recordFieldIs(n, kind.desc) -> emitRecordField(n as NodeDollar, types.recordFields[n]!!, kind)
@@ -1827,11 +1907,19 @@ object CakeCompiler {
 
         /** want がそのプリミティブなら、戻り値を箱に入れずに積む */
         private fun emitJavaCall(jc: JavaCall, node: INode, want: ST?) {
+            // throws が付いていれば、値か例外を Result に包む
+            val throwing = JavaArgs.throwing(jc.exec)
+            fun tryCall() = c.invokestatic(ClassDesc.of(tryClassName(prefix, idx(node))), "call", tryCallType(jc, prefix, p))
             when (val e = jc.exec) {
                 is Constructor<*> -> {
                     val owner = jdesc(e.declaringClass)
                     val ps = e.parameterTypes
                     if (ps.isEmpty()) jc.args.forEach { expr(it); c.pop() } // ダミーの値（副作用だけ）
+                    if (throwing) {
+                        if (ps.isNotEmpty()) jc.args.forEachIndexed { i, a -> argTo(a, ps[i]) }
+                        tryCall()
+                        return
+                    }
                     c.new_(owner)
                     c.dup()
                     if (ps.isNotEmpty()) jc.args.forEachIndexed { i, a -> argTo(a, ps[i]) }
@@ -1847,6 +1935,7 @@ object CakeCompiler {
                     if (Modifier.isStatic(e.modifiers)) {
                         if (ps.isEmpty()) jc.args.forEach { expr(it); c.pop() }
                         else jc.args.forEachIndexed { i, a -> argTo(a, ps[i]) }
+                        if (throwing) { tryCall(); return }
                         tryInvoke(node) { b -> b.invokestatic(od, e.name, type, owner.isInterface) }
                     } else {
                         // 引数を先に計算して一時変数へ、レシーバを後に（インタプリタと同じ順）
@@ -1860,6 +1949,7 @@ object CakeCompiler {
                         expr(jc.receiver!!)
                         c.checkcast(od)
                         temps.forEach { (kind, slot) -> c.loadLocal(kind, slot) }
+                        if (throwing) { tryCall(); return }
                         tryInvoke(node) { b ->
                             if (owner.isInterface && sup == null) b.invokeinterface(od, mname, type) else b.invokevirtual(od, mname, type)
                         }
@@ -1874,7 +1964,7 @@ object CakeCompiler {
             children.forEachIndexed { i, ch ->
                 if (i < children.size - 1) ignoreValue(ch)
                 expr(ch)
-                if (i < children.size - 1) c.pop()
+                if (i < children.size - 1) discard(ch)
             }
         }
 
@@ -1902,7 +1992,7 @@ object CakeCompiler {
             val cls = rn?.let { recordClassFor(it) }
             val r = c.allocateLocal(TypeKind.REFERENCE)
             c.astore(r)
-            if (rn == null || cls == null || rn === BuiltinMaybe.valueNode) {
+            if (rn == null || cls == null || rn === BuiltinMaybe.valueNode || rn === BuiltinResult.valueNode || rn === BuiltinResult.errorNode) {
                 c.aload(r); copyTypeOrNull(cp); copyValues(cp); k(cp); k(n)
                 call("copy", mt(O, O, O, CD_OBJ_ARRAY, O, O))
                 return
@@ -2512,7 +2602,7 @@ object CakeCompiler {
             val end = c.newLabel()
             c.ifeq(elseL)
             inlineBlock(thenFn, "it", false) { unitValue() }
-            if (elseFn == null && n !in ignored) boxMaybe("")
+            if (elseFn == null && n !in ignored) boxMaybe("M")
             c.goto_(end)
             c.labelBinding(elseL)
             if (elseFn != null) inlineBlock(elseFn, "it", false) { unitValue() }
@@ -2552,8 +2642,9 @@ object CakeCompiler {
             c.checkcast(cdValue); c.getfield(cdValue, "f0", CD_Object)
             c.goto_(end)
             c.labelBinding(notValue)
-            // Maybe.Null なら右辺
-            c.dup(); c.instanceOf(ClassDesc.of(MaybeNull::class.java.name)); c.ifeq(end)
+            // Maybe.Null なら右辺。Result と、trait Box を実装した型も同じ（Boxes.unwrap は、値がなければ null）
+            catchCall(idx(n)) { it.invokestatic(ClassDesc.of(Boxes::class.java.name), "unwrap", mt(O, O)) }
+            c.dup(); c.ifnonnull(end)
             c.pop()
             c.labelBinding(right)
             expr(n.right)
@@ -2588,7 +2679,7 @@ object CakeCompiler {
                     c.iload(i)
                     boxInt()
                 }
-                c.pop()
+                discard(fn.block.children.lastOrNull())
                 c.iload(i); c.iload(to); c.if_icmpeq(end) // to が Int の最大値でもあふれない
                 c.iinc(i, 1)
                 c.goto_(top)
@@ -2612,7 +2703,7 @@ object CakeCompiler {
                 c.aload(iterSlot)
                 c.invokeinterface(CD_ITERATOR, "next", mt(CD_Object))
             }
-            c.pop()
+            discard(fn.block.children.lastOrNull())
             c.goto_(top)
             c.labelBinding(end)
             unitValue()

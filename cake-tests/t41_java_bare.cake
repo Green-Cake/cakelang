@@ -4,7 +4,7 @@ let sb: "ab" ~ SB
 sb ~ outln
 (3, 4) ~ java.lang.Math.max ~ outln
 java.lang.Math.PI ~ outln
-("12" ~ java.lang.Integer.parseInt) + 1 ~ outln
+("12" ~ java.lang.Integer.parseInt)$get + 1 ~ outln
 java.lang.Integer.MAX_VALUE ~ outln
 
 // 入れ子のクラス

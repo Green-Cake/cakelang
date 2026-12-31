@@ -19,9 +19,7 @@ class NodeCompose(val left: INode, val right: INode) : INode {
             }
             else -> {
 
-                val r = right.evalAt(runtime)
-
-                return mapOf(l to r)
+                throw RuntimeException("& は関数の合成に使います。左辺が関数ではありません: $l（キーと値の表は #(キー: 値) と書きます）")
 
             }
         }

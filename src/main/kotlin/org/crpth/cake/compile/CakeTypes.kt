@@ -79,7 +79,11 @@ val AnyType: CakeType get() = CakeRuntime.AnyType
 
 fun TypeExpr.erase(r: CakeRuntime): CakeType = when (this) {
     is TypeExpr.Fn -> lookupType(r, listOf("Function")).let { f ->
-        if (!boxes()) f else BoxingFnType(f, if (param.boxes()) param.erase(r) else null, if (result.boxes()) result.erase(r) else null)
+        if (!mayBox()) f else {
+            val p = param.boxType(r)
+            val v = result.boxType(r)
+            if (p == null && v == null) f else BoxingFnType(f, p, v)
+        }
     }
     is TypeExpr.JClass -> CakeRuntime.wrapperOf(
         try {
@@ -90,9 +94,15 @@ fun TypeExpr.erase(r: CakeRuntime): CakeType = when (this) {
     )
     is TypeExpr.Name -> when {
         isParam -> AnyType
-        path.size == 1 && (path[0] == "Dyn" || path[0] == "_" || path[0] == "Map") -> AnyType
+        path.size == 1 && (path[0] == "Dyn" || path[0] == "_") -> AnyType
         else -> lookupType(r, path).let { t ->
-            if (path[0] == BuiltinMaybe.NAME && t is CakeEnum) MaybeType(t, args.singleOrNull()?.erase(r) ?: AnyType) else t
+            fun inner() = args.singleOrNull()?.erase(r) ?: AnyType
+            when {
+                path[0] == BuiltinMaybe.NAME && t is CakeEnum -> MaybeType(t, inner())
+                t === BuiltinResult.current -> ResultType(inner())
+                (t as? CakeEnum)?.source?.base?.boxes == true || (t as? CakeTypeObject)?.source?.boxes == true -> BoxedType(t, inner())
+                else -> t
+            }
         }
     }
 }

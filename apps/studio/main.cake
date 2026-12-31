@@ -25,6 +25,7 @@ use `dataframe`
 use `chart`
 let view<IImage>: { c | c$render }
 let view<DataFrame>: { d | d$tableImage$render }
+let view<Regression>: { m | m$summary }
 let view<_>: { v | v }
 view
 "
@@ -44,7 +45,11 @@ let df: #(
 // 式の値がグラフなら、右に描く
 let total: (\"city\", \"sales\", Seq.sum) ~ df$groupBy
 (\"city\", \"sales\") ~ total$barChart ~ (\"都市別の売上\" ~ Chart.title) ~ Chart.labels
-(\"visitors\", \"sales\") ~ df$scatterChart ~ (\"来客数と売上\" ~ Chart.title)
+
+// 回帰: 結果の表はコンソールに、グラフは右に出る
+let model: (\"visitors\", \"sales\") ~ df$regress
+model
+model$chart ~ (\"来客数と売上\" ~ Chart.title)
 "
 
 // ---------- 状態 ----------

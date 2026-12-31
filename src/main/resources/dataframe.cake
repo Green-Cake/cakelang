@@ -1,5 +1,6 @@
 use `list`
 use `chart`
+use `stats`
 
 // 表。titles は列名の Seq、rows は行（セルの Seq）の Seq。
 // メソッドは df$name で呼ぶ。新しい表を返すもの（where、sortBy など）は元の表を変えない。
@@ -161,6 +162,17 @@ let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
         let s: (title ~ $col)$stats
         let names: ("count", "sum", "mean", "min", "max") ~ seq
         (("stat", title) ~ seq, names$mapIndexed { i, n | (n, s#i) ~ seq } ~ collect) ~ Self
+    }
+
+    // ---------- 相関と回帰（stats.cake）----------
+
+    // 2 つの列の相関係数: ("price", "qty") ~ df$correlation
+    let correlation: { x, y, self | (x ~ $col, y ~ $col) ~ Stats.correlation }
+
+    // 列 y を、列 x で説明する回帰。x が列名 1 つなら単回帰、列名の Seq なら重回帰
+    let regress: { x, y, self |
+        let xs: x ~ Seq.caseSingle ~ collect
+        (xs, xs$map { t | t ~ self$col } ~ collect, y, y ~ self$col) ~ Stats.fit
     }
 
     // ---------- グラフと表の画像（chart.cake）----------

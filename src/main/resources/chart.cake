@@ -409,6 +409,7 @@ let ChartKind: enum {
 
 let Series: [name@String, values@Seq<Double?>]          // values は Double? の列（値のない所は Null）
 let Points: [name@String, xs@Seq, ys@Seq]      // 散布図の点
+let RefLine: [intercept@Double, slope@Double]  // 散布図に重ねる直線 y = intercept + slope * x
 let Pt: [x@Double, y@Double, low@Double]       // 折れ線・面の点（low は面の下端）
 
 // グラフの設定（Null は既定のまま）
@@ -420,7 +421,7 @@ let Look: [
 let defaultLook: (Maybe.Null, Maybe.Null, false, false, false, Maybe.Null, Maybe.Null, Maybe.Null) ~ Look
 
 // グラフのデータ（種類によって使うものが違う）
-let ChartData: [categories@Seq<String>, series@Seq<Series>, points@Seq<Points>, values@Seq<Double>]
+let ChartData: [categories@Seq<String>, series@Seq<Series>, points@Seq<Points>, values@Seq<Double>, lines@Seq<RefLine>]
 
 let ChartImage: [kind@_, impl<IImage> style@Style, look@Look, data@ChartData] {
 
@@ -453,6 +454,8 @@ let ChartImage: [kind@_, impl<IImage> style@Style, look@Look, data@ChartData] {
         let ps: (name ~ str, ok$map { p | (p#0 ~ Plot.num) ? 0.0 } ~ collect, ok$map { p | (p#1 ~ Plot.num) ? 0.0 } ~ collect) ~ Points
         self ~ [data: $data ~ [points: ps ~ $data$points$append]]
     }
+    // 直線 y = a + b * x を重ねる（scatter）
+    let refLine: { a, b, self | self ~ [data$lines: ((a ~ toDouble, b ~ toDouble) ~ RefLine) ~ $data$lines$append] }
     // ヒストグラムの値
     let values: { vs, self | self ~ [data$values: (vs ~ collect)$flatMap { v | v ~ Plot.num ~ Plot.vals } ~ collect] }
 
@@ -813,6 +816,27 @@ let ChartImage: [kind@_, impl<IImage> style@Style, look@Look, data@ChartData] {
             let col: s ~ pen$theme$color
             p$xs$size ~ repeat { k | ((p$xs#k) ~ xOf, (p$ys#k) ~ yOf, size, col) ~ pen$dot }
         }
+        $data$lines ~ for { l | (pen, l, tx, ty, xOf, yOf) ~ self$paintRefLine }
+    }
+
+    // 直線の、軸の範囲に入る部分を描く
+    let paintRefLine: { pen, l@RefLine, tx, ty, xOf, yOf, self |
+        let yAt: { x | l$intercept + l$slope * x }
+        var x1@Double: tx$lo
+        var x2@Double: tx$hi
+        (l$slope != 0.0) ~ if {
+            let a: (ty$lo - l$intercept) / l$slope
+            let b: (ty$hi - l$intercept) / l$slope
+            x1: (x1, (a, b) ~ Plot.M.min) ~ Plot.M.max
+            x2: (x2, (a, b) ~ Plot.M.max) ~ Plot.M.min
+        }
+        let y: x1 ~ yAt
+        (x1 < x2) && (y >= ty$lo - 0.000001 * ty$step) && (y <= ty$hi + 0.000001 * ty$step) ~ if {
+            (1 ~ pen$theme$color) ~ pen$color
+            2 ~ pen$stroke
+            (x1 ~ xOf, y ~ yOf, x2 ~ xOf, (x2 ~ yAt) ~ yOf) ~ pen$line
+            1 ~ pen$stroke
+        }
     }
 
     // ---------- ヒストグラム ----------
@@ -1132,7 +1156,7 @@ namespace Chart {
             "pie" => ChartKind.Pie
             _ => { "グラフの種類は bar、line、area、scatter、histogram、pie のどれかです: " + kind } ~ panic
         }
-        (k, defaultStyle, defaultLook, (seq, seq, seq, seq) ~ ChartData) ~ ChartImage
+        (k, defaultStyle, defaultLook, (seq, seq, seq, seq, seq) ~ ChartData) ~ ChartImage
     }
 
     // 表（列名と行）
@@ -1161,6 +1185,7 @@ namespace Chart {
     let categories: { xs, c | xs ~ c$categories }
     let series: { name, values, c | (name, values) ~ c$series }        // 系列を足す（2つ以上で凡例が付く）
     let points: { name, xs, ys, c | (name, xs, ys) ~ c$points }        // 散布図の点の列を足す
+    let refLine: { a, b, c | (a, b) ~ c$refLine }                      // 散布図に直線 y = a + b * x を重ねる
 
     // ---------- 見た目（グラフと表の両方）----------
 

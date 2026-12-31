@@ -3,7 +3,9 @@ package org.crpth.cake.node
 import org.crpth.cake.CakeError
 import org.crpth.cake.func.CakeFunction
 import org.crpth.cake.CakeRuntime
+import org.crpth.cake.CakeSeq
 import org.crpth.cake.MultiArg
+import org.crpth.cake.seqOfOne
 import org.crpth.cake.VariableOverloaded
 import org.crpth.cake.func
 import org.crpth.cake.func.TailCall
@@ -46,6 +48,9 @@ class NodeCall(val target: INode, val args: List<INode>) : INode {
         } else {
             target.evalAt(runtime)
         }
+
+        // 組み込みの seq（空の Seq）に 1 つだけ渡した
+        if (f === CakeSeq.EMPTY && arguments.size == 1 && (target as? NodeVar)?.name == "seq") return seqOfOne((arguments[0] as Value).value)
 
         // Java のメソッド: 引数をまとめて渡し、その数で選ぶ
         (f as? MultiArg)?.let { m ->

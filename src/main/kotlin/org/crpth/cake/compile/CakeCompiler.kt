@@ -1947,6 +1947,10 @@ object CakeCompiler {
                     return
                 }
             }
+            if (n.args.size == 1 && isBuiltinCall(n.target, "seq")) {
+                expr(n.args[0]); call("seqOfOne", mt(O, O))
+                return
+            }
             // let で定義した関数に引数が揃った呼び出し: static メソッド d を直接呼ぶ
             val dc = directCall(n)
             if (n in tailNodes) {

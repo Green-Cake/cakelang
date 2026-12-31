@@ -638,6 +638,8 @@ object CakeRT {
 
     @JvmStatic fun trampoline(v: Any): Any = if (v is TailCall) org.crpth.cake.func.trampoline(v) else v
 
+    @JvmStatic fun seqOfOne(x: Any): Any = org.crpth.cake.seqOfOne(x)
+
     /** irange の引数（Int のはずの値） */
     @JvmStatic fun toInt(v: Any, node: Any): Int = at(node) { v as Int }
 

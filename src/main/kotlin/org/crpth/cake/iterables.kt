@@ -24,5 +24,8 @@ fun elementsOf(v: Any): Sequence<Any?>? = when (v) {
 /** 要素のリスト（Java の null は unit にする）*/
 fun elementList(v: Any): List<Any>? = elementsOf(v)?.map { it ?: Unit }?.toList()
 
+/** x ~ seq（引数が 1 つ）: Java のコレクション（List や Set）なら中身を並べる。ほかの値は、それ 1 つの Seq */
+fun seqOfOne(x: Any): Any = CakeSeq(if (x is Collection<*>) elementList(x)!! else listOf(x))
+
 /** Seq の関数（$map、$size など）を使える Java の型: 配列、a..b の範囲、#(…) や map の結果のような遅延の並び */
 fun isSeqLike(c: Class<*>): Boolean = c.isArray || IntProgression::class.java.isAssignableFrom(c) || Sequence::class.java.isAssignableFrom(c)

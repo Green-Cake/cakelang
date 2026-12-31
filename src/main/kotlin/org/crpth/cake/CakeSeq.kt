@@ -12,6 +12,9 @@ class CakeSeq(val list: List<Any>) : LazySeq() {
         /** Cake の組み込みの trait Seq */
         lateinit var Type: SeqTrait
 
+        /** ランタイムがもう作られているか（Seq と Maybe は、プロセスに1つだけ）*/
+        val ready: Boolean get() = ::Type.isInitialized
+
     }
 
     override val knownSize get() = list.size

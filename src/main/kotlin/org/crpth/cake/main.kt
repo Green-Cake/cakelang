@@ -13,7 +13,9 @@ fun main(args: Array<String>) {
               itr   <file.cake>            インタプリタで実行する（型検査なし）
               check <file.cake>            型検査をしてからインタプリタで実行する
               run   <file.cake>            JVM バイトコードにコンパイルして、その場で実行する
-              jar   <file.cake> <out.jar>  単独で動く jar に書き出す（java -jar out.jar で実行）
+              jar   <file.cake> <out.jar> [パッケージ]
+                                           単独で動く jar に書き出す（java -jar out.jar で実行）
+                                           Java からも、普通のクラスとして使える
             """.trimIndent()
         )
         return
@@ -25,7 +27,7 @@ fun main(args: Array<String>) {
             "itr" -> CakeRuntime(file.absoluteFile.parentFile).runFile(file)
             "check" -> CakeRuntime(file.absoluteFile.parentFile).checkAndRunFile(file)
             "run" -> CakeCompiler.compile(file).run(CakeRuntime(file.absoluteFile.parentFile))
-            "jar" -> CakeCompiler.compile(file).writeJar(File(args.getOrElse(2) { file.nameWithoutExtension + ".jar" }))
+            "jar" -> CakeCompiler.compileJar(file, args.getOrNull(3)).writeJar(File(args.getOrElse(2) { file.nameWithoutExtension + ".jar" }))
             else -> System.err.println("不明なモードです: ${args[0]}")
         }
     } catch (e: CakeError) {

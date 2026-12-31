@@ -540,6 +540,9 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         for ((n, r) in results) if (nodeTypes[n]?.let { isMaybe(it) } != true) boxKind(r)?.let { out[n] = it }
     }
 
+    /** ファイルの直下で宣言した名前（Java への書き出しで使う）*/
+    fun global(name: String): Binding? = root.vars[name]
+
     fun check(p: ProgramAst) {
         // Maybe を使う組み込みの型は、Maybe の定義ができてから決める
         for ((n, t) in listOf("tryInt" to INT, "tryDouble" to DOUBLE)) if (n in root.vars) root.vars[n] = Binding(Scheme(emptyList(), fn(TDyn, maybe(t))), false)

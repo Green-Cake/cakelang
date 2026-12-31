@@ -10,6 +10,7 @@ import java.io.PrintStream
  *   名前が _typeerror.cake で終わるものは、型検査でエラーになることを確かめる（インタプリタは型検査をしないので比べない）。
  *   名前が _parseerror.cake で終わるものは、両方が CakeError になり、1行目のコメント（// の後）の文を含むことも確かめる。
  *   名前が _warning.cake で終わるものは、両方が、1行目のコメントの文を含む警告を出すことも確かめる。ほかのものは、警告が出れば不一致。
+ * run の形と、jar に書き出す形（クラスの名前が違い、Java 向けのメソッドが付く）の両方でコンパイルして、結果が同じことも確かめる。
  * 実行: このファイルの main を IntelliJ から実行（作業ディレクトリはプロジェクトのルート）
  */
 fun main(args: Array<String>) {
@@ -24,14 +25,16 @@ fun main(args: Array<String>) {
         } else {
             val (iOut, iErr, iWarn) = capture { CakeRuntime(f.absoluteFile.parentFile).runFile(f) }
             val (cOut, cErr, cWarn) = capture { CakeCompiler.compile(f).run(CakeRuntime(f.absoluteFile.parentFile)) }
+            val jar = capture { CakeCompiler.compileJar(f).run(CakeRuntime(f.absoluteFile.parentFile)) }
+            val jarOk = jar == Triple(cOut, cErr, cWarn)
             fun norm(e: String) = e.lineSequence().first().replace(f.absolutePath, f.name).replace(f.path, f.name).replace(Regex("<PRELUDE ([^>]*)>"), "$1")
             val first = f.useLines { it.first() }.removePrefix("//").trim()
             val expected = if (f.name.endsWith("_parseerror.cake")) first else null
             val asExpected = expected == null || (iErr.startsWith("CakeError: ") && iErr.contains("パースエラー: $expected"))
             val warnings = listOf(iWarn, cWarn).map { w -> w.lines().filter { it.startsWith("警告: ") } }
             val warnOk = if (f.name.endsWith("_warning.cake")) norm(iWarn) == norm(cWarn) && warnings.all { w -> w.any { first in it } } else warnings.all { it.isEmpty() }
-            report(f, iOut == cOut && norm(iErr) == norm(cErr) && asExpected && warnOk,
-                (if (asExpected) "" else "\n  期待するエラー: $expected") + (if (warnOk) "" else "\n  警告: $warnings") + "\n  インタプリタ: $iOut ${norm(iErr)}\n  コンパイル版: $cOut ${norm(cErr)}")
+            report(f, iOut == cOut && norm(iErr) == norm(cErr) && asExpected && warnOk && jarOk,
+                (if (asExpected) "" else "\n  期待するエラー: $expected") + (if (warnOk) "" else "\n  警告: $warnings") + (if (jarOk) "" else "\n  jar の形: ${jar.first} ${jar.second} ${jar.third}") + "\n  インタプリタ: $iOut ${norm(iErr)}\n  コンパイル版: $cOut ${norm(cErr)}")
         }
         if (ok) pass++ else fail++
     }

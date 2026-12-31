@@ -1,0 +1,25 @@
+loaded
+tea 100 [hot, green] 90
+HOT GREEN NEW true none
+200 ¥200 0.1 45 ¥45 5 [sale]
+sale
+3 false
+円 2.0 12.0
+四角 2.0x3.0 6.0
+なし 0.0
+1 false
+run 7
+bag0 0
+1 q tea
+42 same 2
+3 3 [tea, sale]
+sale false
+5 0
+300 3 1099511627777
+hello Int String
+shown
+count 2
+1.5 0 4
+Cake に null は渡せません（ないことを表すときは Optional.empty()）
+例外 CAKE RUNTIME PANIC! msg: だめ: 1
+変更できない

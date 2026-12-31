@@ -1,6 +1,7 @@
 // IntelliJ を使わずに、コマンドラインから Cake を動かすための補助スクリプト（build.gradle.kts は変えない）。
 //
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts parity
+//   gradlew.bat -q -I docs/cake-dev.init.gradle.kts javaapi
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run cake-tests/t01_basic.cake"
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run t25_dataframe.cake" -Pcwd=cake-tests
 
@@ -21,6 +22,13 @@ rootProject {
             description = "Cake の入口（main.kt）を実行する。引数は --args=\"itr|check|run|jar ファイル\""
             classpath = sets["main"].runtimeClasspath
             mainClass.set("org.crpth.cake.MainKt")
+            common()
+        }
+
+        tasks.register<JavaExec>("javaapi") {
+            description = "java-tests/ の Cake を jar に書き出し、Java のコードから使って出力を比べる"
+            classpath = sets["test"].runtimeClasspath
+            mainClass.set("org.crpth.cake.JavaApiCheckKt")
             common()
         }
 

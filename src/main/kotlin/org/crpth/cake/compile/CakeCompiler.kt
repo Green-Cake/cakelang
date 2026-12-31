@@ -47,8 +47,10 @@ import java.util.jar.Manifest
 //
 //   val prog = CakeCompiler.compile(File("main.cake"))
 //   prog.run()                        // メモリ上で読み込んで実行
-//   prog.writeClasses(File("out"))    // .class とソースの索引を書き出す
-//   prog.writeJar(File("main.jar"))   // 単体で動く jar（java -jar main.jar）
+//
+//   val lib = CakeCompiler.compileJar(File("shop.cake"))
+//   lib.writeJar(File("shop.jar"))    // 単体で動き（java -jar shop.jar）、Java からも使える jar（shop.Item、shop.Shop）
+//   lib.writeClasses(File("out"))     // .class とソースの索引を書き出す
 //
 // 直接のバイトコードになるもの
 //   定数、ブロック、関数リテラル、呼び出し、四則演算・比較（Int 同士は高速経路）、
@@ -73,7 +75,7 @@ class CompiledProgram internal constructor(
     fun run(rt: CakeRuntime = CakeRuntime(File("."))): Any {
         val loader = MemoryClassLoader(classes, CakeRuntime::class.java.classLoader)
         Class.forName(prefix, true, loader) // 入口のクラスを読み込む（静的初期化で ProgramRegistry に登録される）
-        val entry = ProgramRegistry.of(loader)
+        val entry = ProgramRegistry.of(loader, prefix)
         val globals = CakeLinker.link(program, entry, runtimeNames)
         return CakeLinker.runMain(entry, rt, globals)
     }
@@ -132,8 +134,9 @@ class CompiledProgram internal constructor(
         val buf = ByteArrayOutputStream()
         OutputStreamWriter(buf, Charsets.UTF_8).use { props.store(it, "Cake program") }
 
-        return listOf("cake/program.properties" to buf.toByteArray()) +
-            program.files.mapIndexed { i, f -> "cake/src/$i.cake" to f.text.toByteArray(Charsets.UTF_8) }
+        val dir = ResourceSourceSet.dir(prefix)
+        return listOf("$dir/program.properties" to buf.toByteArray()) +
+            program.files.mapIndexed { i, f -> "$dir/$i.cake" to f.text.toByteArray(Charsets.UTF_8) }
     }
 
     private fun location(c: Class<*>): File? =
@@ -175,21 +178,34 @@ object CakeCompiler {
     fun compile(main: File, prefix: String = "CakeProgram"): CompiledProgram =
         compile(FileSourceSet(main), prefix)
 
-    fun compile(src: CakeSourceSet, prefix: String = "CakeProgram"): CompiledProgram {
+    /** jar に書き出す形: Java から普通のクラスとして使える。関数と変数は、ファイル名のクラス（shop.cake → shop.Shop）に入る */
+    fun compileJar(main: File, pkg: String? = null): CompiledProgram {
+        val name = pkg ?: JavaExport.packageName(main.nameWithoutExtension)
+        JavaExport.checkPackage(name)
+        return compile(FileSourceSet(main), name + "." + JavaExport.className(main.nameWithoutExtension), name)
+    }
+
+    /** pkg … jar に書き出すときの、Java のパッケージ */
+    fun compile(src: CakeSourceSet, prefix0: String = "CakeProgram", pkg: String? = null): CompiledProgram {
         val p = CakeLinker.collect(src)
+        // ファイル名と同じ名前の型（shop.cake の Shop）があれば、関数のクラスの名前をずらす
+        val prefix = if (pkg != null && p.declared.any { it.equals(prefix0.substringAfterLast('.'), ignoreCase = true) }) prefix0 + "Module" else prefix0
         val probe = CakeRuntime(File(".")) // 組み込みの名前と、実行時の namespace を調べるため
         val runtimeNames = probe.scope.localNames().toSet()
         val checker = CakeTypeChecker(runtimeNames, probe)
         checker.check(p) // 型エラーがあればここで止まる
         val builtins = runtimeNames - p.declared
+        val export = pkg?.let { JavaExport(checker, p, it, prefix) }
+        export?.let { p.javaNames = it.names }
+        val hidden = if (export != null) ClassFile.ACC_SYNTHETIC else 0
         // 生成するクラスの階層（スタックマップの計算に使う）: レコードのクラスと enum の sealed interface
         val shapes = RecordShapes(checker, p, prefix)
         val generated = HashMap<ClassDesc, ClassHierarchyResolver.ClassHierarchyInfo>()
         val CD_REC = ClassDesc.of(CakeRecord::class.java.name)
         for ((i, n) in p.nodes.withIndex()) when (n) {
-            is NodeRecordType -> generated[ClassDesc.of(CakeLinker.recordClassName(prefix, i))] =
+            is NodeRecordType -> generated[ClassDesc.of(CakeLinker.recordClassName(prefix, i, p))] =
                 ClassHierarchyResolver.ClassHierarchyInfo.ofClass(shapes.of(n).let { s -> s.parentClass ?: s.javaParent?.let { ClassDesc.of(it.name) } } ?: CD_REC)
-            is NodeEnum -> generated[ClassDesc.of(enumIfaceName(prefix, i))] = ClassHierarchyResolver.ClassHierarchyInfo.ofInterface()
+            is NodeEnum -> generated[ClassDesc.of(enumIfaceName(prefix, i, p))] = ClassHierarchyResolver.ClassHierarchyInfo.ofInterface()
         }
         val cf = ClassFile.of(
             ClassFile.ClassHierarchyResolverOption.of(
@@ -260,42 +276,44 @@ object CakeCompiler {
                     res.regionOf[n.body]?.let { regionUnit(CakeLinker.unitName(prefix, i), n.body, it) }
                     // trait は JVM の interface にする（メソッドは cake$名前(self より前の引数…)）
                     checker.traitDefs[n]?.let { td ->
-                        val name = traitIfaceName(prefix, i)
+                        val name = traitIfaceName(prefix, i, p)
                         out[name] = cf.build(ClassDesc.of(name)) { cb ->
                             cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
                             cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_INTERFACE or ClassFile.ACC_ABSTRACT)
                             for ((m, k) in td.dispatchMembers()) {
                                 cb.withMethod(traitMethodName(m), MethodTypeDesc.of(CD_Object, *List(k - 1) { CD_Object }.toTypedArray()),
-                                    ClassFile.ACC_PUBLIC or ClassFile.ACC_ABSTRACT) { }
+                                    ClassFile.ACC_PUBLIC or ClassFile.ACC_ABSTRACT or hidden) { }
                             }
+                            export?.traitMembers(cb, i, td)
                         }
                     }
                 }
                 is NodeEnum -> {
                     // enum は JVM の sealed interface にする（許すサブクラスは、バリアントのレコードのクラス）
-                    val name = enumIfaceName(prefix, i)
+                    val name = enumIfaceName(prefix, i, p)
                     out[name] = cf.build(ClassDesc.of(name)) { cb ->
                         cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
                         cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_INTERFACE or ClassFile.ACC_ABSTRACT)
                         cb.with(java.lang.classfile.attribute.PermittedSubclassesAttribute.ofSymbols(
-                            n.variants.map { (_, v) -> ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[v]!!)) }))
+                            n.variants.map { (_, v) -> ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[v]!!, p)) }))
+                        export?.enumMembers(cb, i, n)
                     }
                 }
                 is NodeRecordType -> {
                     // レコードの Java のクラス（コンパイル時に作るので、jar の実行に ClassFile API は不要）
-                    val rc = CakeLinker.recordClassName(prefix, i)
+                    val rc = CakeLinker.recordClassName(prefix, i, p)
                     // 実装した trait は JVM の interface として実装する
                     val rdef = checker.recordDefs[n]
                     // enum のバリアントは、その enum の sealed interface を実装する
                     val enumIface = rdef?.enumOf?.node?.let { p.index[it] }?.let {
-                        RecordClassGen.TraitIface(ClassDesc.of(enumIfaceName(prefix, it)), emptyList())
+                        RecordClassGen.TraitIface(ClassDesc.of(enumIfaceName(prefix, it, p)), emptyList())
                     }
                     // 親が実装した trait のうち、この型が上書きしたメンバーは、もう一度作る
                     val redone = rdef?.parent?.ancestors()?.flatMap { it.traits }.orEmpty().toList().map { td -> td to td.dispatchMembers().filter { it.first in rdef!!.implDecls } }
                     val own = rdef?.traits.orEmpty().map { it to it.dispatchMembers() } + redone.filter { it.second.isNotEmpty() }
                     val ifaces = listOfNotNull(enumIface) + own.mapNotNull { (td, members) ->
                         val ti = td.node?.let { p.index[it] } ?: return@mapNotNull null
-                        RecordClassGen.TraitIface(ClassDesc.of(traitIfaceName(prefix, ti)), members.map { (m, k) ->
+                        RecordClassGen.TraitIface(ClassDesc.of(traitIfaceName(prefix, ti, p)), members.map { (m, k) ->
                             // その型のメンバーの関数（impl let か既定の実装）が d を持てば、直接呼ぶ
                             val decl = rdef!!.implDecls[m] ?: if (rdef.parent?.findMember(m) != null) null else td.defaultDecls[m]
                             val info = (decl?.init as? NodeFunction)?.let { types.directs[it] }?.takeIf { it.chain.size == k }
@@ -307,7 +325,7 @@ object CakeCompiler {
                             RecordClassGen.TraitMethod(m, k - 1, direct.takeIf { field == null }, field, td.isProperty(m))
                         })
                     }
-                    out[rc] = RecordClassGen.bytes(rc, shapes.of(n), ifaces, SeqTrait.isSeqRecord(n), rdef?.javaPlan, RecordClasses.superNames(n))
+                    out[rc] = RecordClassGen.bytes(rc, shapes.of(n), ifaces, SeqTrait.isSeqRecord(n), rdef?.javaPlan, RecordClasses.superNames(n), rdef?.let { export?.Record(i, it) })
                     n.body?.let { b -> res.regionOf[b]?.let { regionUnit(CakeLinker.unitName(prefix, i), b, it) } }
                 }
             }
@@ -339,7 +357,14 @@ object CakeCompiler {
             }
         }
 
-        out[prefix] = entryClass(cf, prefix, unitIndices, p)
+        export?.namespaces()?.forEach { (name, members) ->
+            out[name] = cf.build(ClassDesc.of(name)) { cb ->
+                cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
+                cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_FINAL or ClassFile.ACC_SUPER)
+                members(cb)
+            }
+        }
+        out[prefix] = entryClass(cf, prefix, unitIndices, p, export)
         return CompiledProgram(prefix, out, p, runtimeNames)
     }
 
@@ -351,8 +376,9 @@ object CakeCompiler {
      * 入口のクラス（prefix）: 表 K と A、生成クラスを new する switch、jar の main。
      * 静的初期化で自分を ProgramRegistry に登録するので、実行側は名前で new したりリフレクションを使ったりしない。
      */
-    private fun entryClass(cf: ClassFile, prefix: String, unitIndices: List<Int>, p: ProgramAst): ByteArray {
+    private fun entryClass(cf: ClassFile, prefix: String, unitIndices: List<Int>, p: ProgramAst, export: JavaExport?): ByteArray {
         val self = ClassDesc.of(prefix)
+        val hidden = if (export != null) ClassFile.ACC_SYNTHETIC else 0
         val cdEntry = cd(ProgramClasses::class.java)
         val cdUnit = cd(CompiledUnit::class.java)
         val cdTypeObj = cd(CakeTypeObject::class.java)
@@ -375,9 +401,10 @@ object CakeCompiler {
             cb.withVersion(ClassFile.JAVA_17_VERSION, 0)
             cb.withFlags(ClassFile.ACC_PUBLIC or ClassFile.ACC_FINAL or ClassFile.ACC_SUPER)
             cb.withInterfaceSymbols(cdEntry)
-            cb.withField("K", CD_OBJ_ARRAY, ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC)
-            cb.withField("A", CD_OBJ_ARRAY, ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC)
-            cb.withMethodBody(INIT_NAME, MTD_void, ClassFile.ACC_PUBLIC) { c ->
+            cb.withField("K", CD_OBJ_ARRAY, ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC or hidden)
+            cb.withField("A", CD_OBJ_ARRAY, ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC or hidden)
+            export?.entryMembers(cb)
+            cb.withMethodBody(INIT_NAME, MTD_void, ClassFile.ACC_PUBLIC or hidden) { c ->
                 c.aload(0); c.invokespecial(CD_Object, INIT_NAME, MTD_void); c.return_()
             }
             cb.withMethodBody("<clinit>", MTD_void, ClassFile.ACC_STATIC) { c ->
@@ -385,28 +412,28 @@ object CakeCompiler {
                 c.invokestatic(cd(ProgramRegistry::class.java), "register", MethodTypeDesc.of(CD_void, cdEntry))
                 c.return_()
             }
-            cb.withMethodBody("install", MethodTypeDesc.of(CD_void, CD_OBJ_ARRAY, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC) { c ->
+            cb.withMethodBody("install", MethodTypeDesc.of(CD_void, CD_OBJ_ARRAY, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC or hidden) { c ->
                 c.aload(1); c.putstatic(self, "K", CD_OBJ_ARRAY)
                 c.aload(2); c.putstatic(self, "A", CD_OBJ_ARRAY)
                 c.return_()
             }
-            cb.withMethodBody("unit", MethodTypeDesc.of(cdUnit, CD_int), ClassFile.ACC_PUBLIC) { c ->
+            cb.withMethodBody("unit", MethodTypeDesc.of(cdUnit, CD_int), ClassFile.ACC_PUBLIC or hidden) { c ->
                 switchNew(c, 1, unitIndices) { i ->
                     val cls = ClassDesc.of(CakeLinker.unitName(prefix, i))
                     c.new_(cls); c.dup(); c.invokespecial(cls, INIT_NAME, MTD_void)
                 }
             }
-            cb.withMethodBody("fileUnit", MethodTypeDesc.of(cdUnit, CD_int), ClassFile.ACC_PUBLIC) { c ->
+            cb.withMethodBody("fileUnit", MethodTypeDesc.of(cdUnit, CD_int), ClassFile.ACC_PUBLIC or hidden) { c ->
                 switchNew(c, 1, p.files.indices.toList()) { i ->
                     val cls = ClassDesc.of(CakeLinker.fileUnitName(prefix, i))
                     c.new_(cls); c.dup(); c.invokespecial(cls, INIT_NAME, MTD_void)
                 }
             }
             // newRecord(i, type, values): 変換済みの値を、フィールドの JVM の型に合わせて渡して new する
-            cb.withMethodBody("newRecord", MethodTypeDesc.of(CD_Object, CD_int, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC) { c ->
+            cb.withMethodBody("newRecord", MethodTypeDesc.of(CD_Object, CD_int, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY), ClassFile.ACC_PUBLIC or hidden) { c ->
                 switchNew(c, 1, records.map { it.index }) { i ->
                     val node = p.nodes[i] as NodeRecordType
-                    val cls = ClassDesc.of(CakeLinker.recordClassName(prefix, i))
+                    val cls = ClassDesc.of(CakeLinker.recordClassName(prefix, i, p))
                     if (node.parent != null) {
                         c.aload(2); c.aload(3); c.aload(4); c.aload(5)
                         c.invokestatic(cls, RecordClassGen.MAKE, MethodTypeDesc.of(CD_Object, cdTypeObj, CD_OBJ_ARRAY, CD_String, CD_OBJ_ARRAY))
@@ -511,8 +538,8 @@ object CakeCompiler {
     private val CD_CAKEFN = cd(CakeFunction::class.java)
     private val MT_JAVA_TYPE = MethodTypeDesc.of(CD_Object, ConstantDescs.CD_Class)
     private val MT_IMPLEMENT_TRAIT = MethodTypeDesc.of(CD_Object, CD_Object, cd(CakeRuntime::class.java), cd(Scope::class.java), CD_Object)
-    private fun traitIfaceName(prefix: String, i: Int) = "$prefix\$T$i"
-    private fun enumIfaceName(prefix: String, i: Int) = "$prefix\$E$i"
+    internal fun traitIfaceName(prefix: String, i: Int, p: ProgramAst) = p.javaNames[i] ?: "$prefix\$T$i"
+    internal fun enumIfaceName(prefix: String, i: Int, p: ProgramAst) = p.javaNames[i] ?: "$prefix\$E$i"
     private val MT_DECL_OVERLOAD = MethodTypeDesc.of(CD_Object, CD_Object, cd(CakeRuntime::class.java), cd(Scope::class.java), CD_Object)
     private val MT_CALL_OVERLOADED = MethodTypeDesc.of(CD_Object, cd(CakeRuntime::class.java), cd(Scope::class.java), CD_OBJ_ARRAY, CD_Object)
     private val MT_PARTIAL = MethodTypeDesc.of(CD_Object, CD_Object, CD_OBJ_ARRAY, CD_Object)
@@ -946,7 +973,7 @@ object CakeCompiler {
         private fun recordClassFor(n: NodeRecordType): ClassDesc? = when {
             n === BuiltinMaybe.valueNode -> ClassDesc.of(MaybeValue::class.java.name)
             n === BuiltinMaybe.nullNode -> ClassDesc.of(MaybeNull::class.java.name)
-            else -> p.index[n]?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, it)) }
+            else -> p.index[n]?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, it, p)) }
         }
         private fun k(n: INode) { c.aload(kSlot); c.loadConstant(cv(idx(n))); c.aaload() }
         private fun a(n: INode) { c.aload(aSlot); c.loadConstant(cv(idx(n))); c.aaload() }
@@ -2100,7 +2127,7 @@ object CakeCompiler {
 
         /** trait の interface（このプログラムで定義した trait なら）*/
         private fun traitIface(tc: TraitCall): ClassDesc? =
-            tc.def.node?.let { p.index[it] }?.let { ClassDesc.of(traitIfaceName(prefix, it)) }
+            tc.def.node?.let { p.index[it] }?.let { ClassDesc.of(traitIfaceName(prefix, it, p)) }
 
         /** obj が interface を実装していれば invokeinterface。でなければ（Dyn から来た値など）名前で引く $ */
         private fun traitDispatch(obj: Int, iface: ClassDesc, tc: TraitCall, args: List<Int>, slow: () -> Unit) {

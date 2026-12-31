@@ -50,10 +50,11 @@ interface ProgramClasses {
 
 /** 入口のクラスが、読み込まれたとき（静的初期化）に自分を登録する。名前で探したり new したりしない */
 object ProgramRegistry {
-    private val map = java.util.WeakHashMap<ClassLoader, ProgramClasses>()
-    @JvmStatic fun register(entry: ProgramClasses) = synchronized(map) { map[entry.javaClass.classLoader] = entry }
-    fun of(loader: ClassLoader): ProgramClasses =
-        synchronized(map) { map[loader] } ?: error("生成したプログラムの入口が登録されていません")
+    private val map = java.util.WeakHashMap<ClassLoader, HashMap<String, ProgramClasses>>()
+    @JvmStatic fun register(entry: ProgramClasses) { synchronized(map) { map.getOrPut(entry.javaClass.classLoader) { HashMap() }[entry.javaClass.name] = entry } }
+    /** name … 入口のクラスの名前（1つのクラスパスに、書き出した jar がいくつもあることがある）*/
+    fun of(loader: ClassLoader, name: String): ProgramClasses =
+        synchronized(map) { map[loader]?.get(name) } ?: error("生成したプログラムの入口が登録されていません")
 }
 
 /** 生成クラスを、初めて使うときに作る */
@@ -754,12 +755,21 @@ class FileSourceSet(main: File) : CakeSourceSet {
         key.takeIf { it.startsWith("<PRELUDE ") && it.endsWith(">") }?.removePrefix("<PRELUDE ")?.removeSuffix(">")
 }
 
-/** jar の cake/program.properties と cake/src/<番号>.cake から読む */
-class ResourceSourceSet(private val props: Properties, private val loader: ClassLoader) : CakeSourceSet {
+/** jar の cake/<入口のクラス>/program.properties と cake/<入口のクラス>/<番号>.cake から読む */
+class ResourceSourceSet private constructor(private val props: Properties, private val loader: ClassLoader, private val dir: String) : CakeSourceSet {
+    companion object {
+        fun dir(entry: String) = "cake/$entry"
+        fun load(loader: ClassLoader, entry: String): ResourceSourceSet {
+            val name = dir(entry) + "/program.properties"
+            val stream = loader.getResourceAsStream(name) ?: throw RuntimeException("$name が見つかりません")
+            return ResourceSourceSet(Properties().also { p -> stream.use { p.load(InputStreamReader(it, Charsets.UTF_8)) } }, loader, dir(entry))
+        }
+    }
+
     override val mainKey = "0"
 
     override fun read(key: String): Pair<String, String> {
-        val text = loader.getResourceAsStream("cake/src/$key.cake")?.use { it.readBytes().toString(Charsets.UTF_8) }
+        val text = loader.getResourceAsStream("$dir/$key.cake")?.use { it.readBytes().toString(Charsets.UTF_8) }
             ?: throw RuntimeException("同梱されたソースが見つかりません: $key")
         return props.getProperty("file.$key.name", key) to text
     }
@@ -782,7 +792,10 @@ class ProgramAst(
     val useTarget: IdentityHashMap<INode, Int>, // NodeUse → ファイル番号
     val uses: List<Triple<Int, String, Int>>,   // (元のファイル, パス, 先のファイル)
     val declared: Set<String>,                  // プログラムのどこかで宣言される名前
-)
+) {
+    /** jar に書き出すとき: 型のノードの番号 → Java での名前（shop.Item）。なければ番号の名前 */
+    var javaNames: Map<Int, String> = emptyMap()
+}
 
 object CakeLinker {
 
@@ -917,7 +930,7 @@ object CakeLinker {
 
     fun unitName(prefix: String, nodeIndex: Int) = "$prefix\$U$nodeIndex"
     fun fileUnitName(prefix: String, fileIndex: Int) = "$prefix\$F$fileIndex"
-    fun recordClassName(prefix: String, nodeIndex: Int) = "$prefix\$R$nodeIndex"
+    fun recordClassName(prefix: String, nodeIndex: Int, p: ProgramAst) = p.javaNames[nodeIndex] ?: "$prefix\$R$nodeIndex"
 
     // ---- 収集 ----
 
@@ -1020,17 +1033,8 @@ object CakeLauncher {
     /** 生成した入口のクラスの main から呼ばれる（jar の Main-Class は入口のクラス）*/
     @JvmStatic
     fun start(entry: ProgramClasses, args: Array<String>) {
-        val loader = entry.javaClass.classLoader
-        val props = Properties()
-        val stream = loader.getResourceAsStream("cake/program.properties")
-        if (stream == null) {
-            System.err.println("エラー: cake/program.properties が見つかりません")
-            exitProcess(1)
-        }
-        stream.use { props.load(InputStreamReader(it, Charsets.UTF_8)) }
-
         try {
-            val program = CakeLinker.collect(ResourceSourceSet(props, loader))
+            val program = CakeLinker.collect(ResourceSourceSet.load(entry.javaClass.classLoader, entry.javaClass.name))
             val rt = CakeRuntime(File("."))
             val globals = CakeLinker.link(program, entry, rt.scope.localNames().toSet())
             CakeLinker.runMain(entry, rt, globals)

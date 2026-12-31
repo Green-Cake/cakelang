@@ -144,7 +144,7 @@ open class CakeTypeObject(
     }
 
     /** 自分のフィールドの値から、継承したものも含めたすべてのフィールドの値を求める */
-    private fun expand(own: List<Any>): List<Any> {
+    internal fun expand(own: List<Any>): List<Any> {
         val p = parentType ?: return own
         val args = parentArgs(own)
         if (args.size != p.ownCount) throw RuntimeException("${p.label} のフィールドは ${p.ownCount} 個ですが、引数が ${args.size} 個あります")

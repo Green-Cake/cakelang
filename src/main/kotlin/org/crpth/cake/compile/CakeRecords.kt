@@ -219,7 +219,11 @@ object RecordClassGen {
     fun bytes(
         className: String, shape: RecordShape, traits: List<TraitIface> = emptyList(), seq: Boolean = false,
         javaPlan: JavaInherit.Plan? = null, superNames: Set<String> = emptySet(),
+        /** jar に書き出すとき: Java 向けのコンストラクタとメソッド */
+        export: JavaExport.Record? = null,
     ): ByteArray {
+        // 内部で使うものは、書き出すときは javac から見えないようにする
+        val hidden = if (export != null) ClassFile.ACC_SYNTHETIC else 0
         val self = ClassDesc.of(className)
         val fields = shape.fields
         val types = fields.map { it.desc }
@@ -303,7 +307,7 @@ object RecordClassGen {
             for (tm in traits.flatMap { it.methods }.distinctBy { it.name }) {
                 val (name, arity, direct) = Triple(tm.name, tm.arity, tm.direct)
                 val desc = MethodTypeDesc.of(CD_Object, *List(arity) { CD_Object }.toTypedArray())
-                cb.withMethodBody(traitMethodName(name), desc, ClassFile.ACC_PUBLIC) { c ->
+                cb.withMethodBody(traitMethodName(name), desc, ClassFile.ACC_PUBLIC or hidden) { c ->
                     if (tm.field != null) {
                         c.aload(0); c.getfield(self, fieldNames[tm.field], types[tm.field])
                         box(c, types[tm.field])
@@ -348,12 +352,12 @@ object RecordClassGen {
                 }
             }
             // コンパイル済みのコードが getfield で直接読むので public
-            shape.declared.forEach { cb.withField(it.jvm, it.desc, ClassFile.ACC_PUBLIC or ClassFile.ACC_FINAL) }
+            shape.declared.forEach { cb.withField(it.jvm, it.desc, ClassFile.ACC_PUBLIC or ClassFile.ACC_FINAL or hidden) }
 
             // コンストラクタ (CakeTypeObject, 各フィールド, Java の親のコンストラクタの引数)。親のコンストラクタごとに作る
             val ctors: List<Array<Class<*>>> = base?.let { b -> JavaInherit.constructors(b).map { it.parameterTypes } } ?: listOf(emptyArray())
             fun ctorType(fs: List<ClassDesc>, ps: Array<Class<*>>) = MethodTypeDesc.of(CD_void, listOf(CD_TYPE) + fs + ps.map(::desc))
-            for (ps in ctors) cb.withMethodBody(INIT_NAME, ctorType(types, ps), ClassFile.ACC_PUBLIC) { c ->
+            for (ps in ctors) cb.withMethodBody(INIT_NAME, ctorType(types, ps), ClassFile.ACC_PUBLIC or hidden) { c ->
                 val slots = HashMap<String, Int>()
                 var slot = 2
                 for (f in fields) { slots[f.jvm] = slot; slot += kind(f.desc).slotSize() }
@@ -376,7 +380,7 @@ object RecordClassGen {
             // 継承した型: static Object make(型, すべてのフィールドの値, Java の親のコンストラクタの記述子, その引数)
             if (shape.inherits) cb.withMethodBody(MAKE,
                 MethodTypeDesc.of(CD_Object, CD_TYPE, CD_Object.arrayType(), CD_String, CD_Object.arrayType()),
-                ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC) { c ->
+                ClassFile.ACC_PUBLIC or ClassFile.ACC_STATIC or hidden) { c ->
                 for (ps in ctors) {
                     val next = c.newLabel()
                     if (base != null) {
@@ -423,7 +427,8 @@ object RecordClassGen {
 
             // Java 用のアクセサ（x() など）
             val javaNames = (listOfNotNull(base) + javaPlan?.ifaces.orEmpty()).flatMap(JavaInherit::methods).filter { it.parameterCount == 0 }.map { it.name }.toSet()
-            for (f in shape.declared) {
+            if (export != null) export.generate(cb, shape, superDesc, ifaces, javaNames)
+            else for (f in shape.declared) {
                 if (f.name in reserved || f.name in javaNames || !f.name.all { it.isLetterOrDigit() || it == '_' }) continue
                 cb.withMethodBody(f.name, MethodTypeDesc.of(f.desc), ClassFile.ACC_PUBLIC) { c ->
                     c.aload(0)
@@ -445,6 +450,6 @@ class RecordShapes(private val checker: CakeTypeChecker, private val p: ProgramA
     fun of(n: NodeRecordType): RecordShape = cache[n] ?: run {
         val def = checker.recordDefs[n]
         val up = def?.parent?.node
-        RecordShape.of(n.fields, up?.let(::of), up?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[it]!!)) }, def?.javaParent)
+        RecordShape.of(n.fields, up?.let(::of), up?.let { ClassDesc.of(CakeLinker.recordClassName(prefix, p.index[it]!!, p)) }, def?.javaParent)
     }.also { cache[n] = it }
 }

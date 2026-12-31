@@ -62,9 +62,7 @@ fun cakeEquals(l: Any, r: Any): Boolean =
         }
         l is Char && r is String -> l.toString() == r
         l is String && r is Char -> l == r.toString()
-        else -> {
-            l == r
-        }
+        else -> Operators.equal(l, r) ?: (l == r)
     }
 
 fun cakeCompare(l: Any, r: Any): Int = when {

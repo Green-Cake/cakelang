@@ -1995,6 +1995,24 @@ object CakeCompiler {
                     call("litEq", mt(CD_boolean, O, O))
                     c.ifeq(fail)
                 }
+                is Pattern.Matrix -> {
+                    val size = if (p.size) 1 else 0
+                    load(); expr(p.type)
+                    c.loadConstant(cv(if (p.size) -1 else p.rows)); c.loadConstant(cv(if (p.size) -1 else p.cols))
+                    call("isMatrix", mt(CD_boolean, O, O, CD_int, CD_int))
+                    c.ifeq(fail)
+                    for ((i, j) in p.same) {
+                        load(); c.loadConstant(cv(size)); c.loadConstant(cv(i)); c.loadConstant(cv(j))
+                        call("matrixSame", mt(CD_boolean, O, CD_boolean, CD_int, CD_int))
+                        c.ifeq(fail)
+                    }
+                    p.subs.forEachIndexed { i, sp ->
+                        if (sp != Pattern.Wild) patternTest(sp, {
+                            load(); c.loadConstant(cv(size)); c.loadConstant(cv(i))
+                            call("matrixSlot", mt(O, O, CD_boolean, CD_int))
+                        }, fail, mv, n)
+                    }
+                }
                 is Pattern.Variant -> {
                     val rd = types.patternVariants[p]
                     val rn = rd?.node

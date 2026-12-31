@@ -472,6 +472,10 @@ object CakeRT {
 
     @JvmStatic fun fieldAt(v: Any, i: Int): Any = (v as CakeObject).cakeField(i)
 
+    @JvmStatic fun isMatrix(v: Any, type: Any, rows: Int, cols: Int): Boolean = Matrices.matches(v, type, rows, cols)
+    @JvmStatic fun matrixSlot(v: Any, size: Boolean, i: Int): Any = Matrices.slot(v, size, i)
+    @JvmStatic fun matrixSame(v: Any, size: Boolean, i: Int, j: Int): Boolean = cakeEquals(Matrices.slot(v, size, i), Matrices.slot(v, size, j))
+
     @JvmStatic fun litEq(v: Any, lit: Any): Boolean = cakeEquals(lit, v)
 
     /** 静的に網羅を検査できなかった match: 実行時に検査する */
@@ -982,7 +986,7 @@ object CakeLinker {
                     NodeRecordType(n.fields, CompiledNode(if (n.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(i) }),
                         n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos }
                 is NodeTrait ->
-                    NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.pos = n.pos }
+                    NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.operators = n.operators }.also { it.pos = n.pos }
                 is NodeUse -> {
                     val t = p.useTarget[n]!!
                     UseInfo(t, UnitRef { entry.fileUnit(t) }, p.files[t].display.takeIf { it.startsWith("<PRELUDE ") })

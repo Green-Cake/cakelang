@@ -21,7 +21,7 @@ val CakeObject.values: List<Any>
     }
 
 fun CakeObject.describe(): String =
-    if (type.fields.isEmpty() && type.enumOf != null) type.name ?: "" // enum のフィールドのないバリアント
+    org.crpth.cake.node.Operators.show(this) ?: if (type.fields.isEmpty() && type.enumOf != null) type.name ?: "" // enum のフィールドのないバリアント
     else (type.name ?: "") + type.fields.indices.joinToString(", ", "(", ")") { "${type.fields[it].name}=${cakeField(it)}" }
 
 /** 定義のノードを持たない型の値 */

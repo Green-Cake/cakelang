@@ -38,6 +38,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     // 囲んでいる関数ごとに、$x の左辺になりうる名前（self という名前の引数と、暗黙の引数 it）
     private val dollarSubjects = ArrayList<Set<String>>()
     private var depth = 0 // 丸括弧のネスト。>0 の間は改行を読み飛ばす
+    private var usesOperators = false // 演算子の trait（@Add など）を実装する型があるか
     private var inTrait = false // trait { … } の直下: 値のない let m@型 を書ける
     private var inImpl = false  // @Trait { … } の直下: impl let を書ける
     // 型の本体の中のメソッドでは、フィールド名だけで self$field / it$field を書ける
@@ -126,7 +127,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     fun parse(): NodeBlock {
         val block = statements(null)
         if (pos < src.length) fail("予期しない文字 '${src[pos]}'")
-        return block
+        if (!usesOperators) return block
+        // @Add { … } などがある: operators.cake を読み込む
+        return NodeBlock(listOf<INode>(NodeUse(Operators.FILE).also { it.pos = locate(0) }) + block.children).also { it.pos = block.pos }
     }
 
     private fun namespaceBody(): NodeBlock {
@@ -261,8 +264,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     /** let / var の後: 名前<型引数>@型: 値。trait の直下では「: 値」を省ける（実装する型が書くメンバー）*/
     private fun letDecl(mutable: Boolean): INode {
         val start = pos
-        val name = identifier() ?: fail("変数名が必要です")
-        if (name[0].isUpperCase() && (peek() == '.' || peek() == '[')) {
+        val matrix = src.startsWith("[|", pos) // let [| a, b; c, d |]: m
+        val name = if (matrix) Matrices.TYPE else identifier() ?: fail("変数名が必要です")
+        if (matrix || (name[0].isUpperCase() && (peek() == '.' || peek() == '['))) {
             // let Maybe.Value[value]: v … パターンで受け取る（合わなければエラー）
             pos = start
             val p = pattern()
@@ -434,10 +438,14 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
      *   名前（小文字で始まる）         … 何にでも合い、その名前で受け取る
      *   数 / "文字列" / true / false / unit
      *   Maybe.Value[p, …] / Value[p, …] / Null … enum のバリアント（[...] を省くとフィールドは見ない）
+     *   [| p, p; p, p |]               … 行列の要素（行は ; で区切る）
+     *   [| p x p |]                    … 行列の行数と列数
+     *                                    行列の中で同じ名前を2回書くと、値が等しいときだけ合う（[| n x n |] は正方行列）
      */
     private fun pattern(): Pattern {
         skipWs()
         val c = peek() ?: fail("パターンが必要です")
+        if (src.startsWith("[|", pos)) return matrixPattern()
         if (c == '"') return Pattern.Lit(string())
         if (c.isDigit() || (c == '-' && src.getOrNull(pos + 1)?.isDigit() == true)) {
             val neg = c == '-'
@@ -488,6 +496,82 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         return Pattern.Variant(prefix, path.last(), subs)
     }
 
+    /** [| の後の p x p。大きさのパターンでなければ、読み進めずに null */
+    private fun matrixSize(): List<Pattern>? {
+        val start = pos
+        fun part(): Pattern? {
+            skipAllWs()
+            val c = peek() ?: return null
+            if (c.isDigit()) {
+                var n = 0L
+                while (peek()?.isDigit() == true) n = minOf(n * 10 + (src[pos++] - '0'), Int.MAX_VALUE.toLong())
+                return Pattern.Lit(n.toInt())
+            }
+            val nm = identifier() ?: return null
+            return if (nm == "_") Pattern.Wild else if (nm in keywords || nm[0].isUpperCase()) null else Pattern.Bind(nm)
+        }
+        val rows = part()
+        skipAllWs()
+        if (rows != null && peek() == 'x' && src.getOrNull(pos + 1).let { it != null && (it.isWhitespace() || it.isDigit()) }) {
+            pos++
+            val cols = part()
+            skipAllWs()
+            if (cols != null && src.startsWith("|]", pos)) return listOf(rows, cols)
+        }
+        pos = start
+        return null
+    }
+
+    /** , と ; で区切った [| … |] の中身を、行ごとに読む */
+    private fun <T> matrixRows(item: () -> T): List<List<T>> {
+        val rows = ArrayList<MutableList<T>>()
+        rows += ArrayList<T>()
+        while (true) {
+            skipAllWs()
+            rows.last() += item()
+            skipAllWs()
+            when {
+                peek() == ',' -> pos++
+                peek() == ';' -> { pos++; rows += ArrayList<T>() }
+                src.startsWith("|]", pos) -> break
+                else -> fail("行列の中では ',' か ';' か '|]' が必要です")
+            }
+        }
+        if (rows.any { it.size != rows[0].size }) fail("行列の行の長さがそろっていません（${rows.joinToString("、") { "${it.size}" }}）")
+        pos += 2
+        return rows
+    }
+
+    private fun matrixType(at: Int): INode = NodeVar.of(Matrices.TYPE, null).also { it.pos = locate(at) }
+
+    private fun matrixPattern(): Pattern {
+        val at = pos
+        pos += 2
+        val size = matrixSize()?.also { pos += 2 }
+        val rows = if (size == null) matrixRows { pattern() } else emptyList()
+        val items = size ?: rows.flatten()
+        // 同じ名前の2回目からは、1回目と等しいことを調べる
+        val seen = HashMap<String, Int>()
+        val same = ArrayList<Pair<Int, Int>>()
+        val subs = items.mapIndexed { i, p ->
+            val first = (p as? Pattern.Bind)?.let { seen.putIfAbsent(it.name, i) } ?: return@mapIndexed p
+            same += first to i
+            Pattern.Wild
+        }
+        return Pattern.Matrix(matrixType(at), size != null, rows.size, rows.firstOrNull()?.size ?: 0, subs, same)
+    }
+
+    /** [| 1, 2; 3, 4 |] … (行数, 列数, 要素) ~ Matrix.ofValues */
+    private fun matrixLiteral(): INode {
+        val at = pos
+        pos += 2
+        depth++
+        val rows = matrixRows { expr() }
+        depth--
+        val f = NodeMember(matrixType(at), "ofValues").also { it.pos = locate(at) }
+        return NodeCall(f, listOf(NodeConst(rows.size), NodeConst(rows[0].size), NodeSeq(rows.flatten())).onEach { it.pos = locate(at) })
+    }
+
     /** trait { … } */
     private fun traitBody(): INode {
         skipWs()
@@ -500,7 +584,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val abstracts = body.children.filterIsInstance<NodeAbstractMember>().map { it.name to it.type }
         val defaults = body.children.filter { it !is NodeAbstractMember }
         defaults.firstOrNull { it !is NodeVarDecl }?.let { fail("trait の中には let だけを書けます") }
-        return NodeTrait(abstracts, NodeBlock(defaults))
+        return NodeTrait(abstracts, NodeBlock(defaults)).also { it.operators = name.contains("${Operators.FILE}.cake") }
     }
 
     /** @ や impl<…> の trait: 名前 ('.' 名前)* と、その型引数（Box<Int> の Int。実行時には使わない）*/
@@ -521,6 +605,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         pos++ // '@'
         skipWs()
         val (trait, args) = traitRef()
+        if (trait is NodeVar && trait.name in Operators.MEMBERS && blocks.none { trait.name in it.names.declared || trait.name in it.used }) usesOperators = true
         skipWs()
         if (peek() != '{') fail("@${"trait"} の後には '{' が必要です")
         val savedTrait = inTrait
@@ -906,7 +991,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                 NodeDollar(dollarSubject(name, at), name, targs).also { it.pos = locate(at) }
             }
             '`' -> classRef()
-            '[' -> if (isCopyLiteral()) copyLiteral(null) else recordType()
+            '[' -> if (src.startsWith("[|", pos)) matrixLiteral() else if (isCopyLiteral()) copyLiteral(null) else recordType()
             '#' -> {
 
                 pos++

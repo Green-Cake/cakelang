@@ -14,7 +14,7 @@ class NodePlus(left: INode, right: INode) : AbsNodeBinaryOp(left, right) {
         l is ISeq -> l.appended(r)
         r is ISeq -> r.prepended(l)
         l is String || r is String -> l.toString() + r.toString()
-        else -> charPlus(l, r) ?: throw RuntimeException("Cannot evaluate $l + $r")
+        else -> charPlus(l, r) ?: Operators.binary("+", l, r, this)
     }
 
 }

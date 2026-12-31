@@ -22,7 +22,10 @@ class NodeTrait(
     val typeParams: List<String> = emptyList(),
 ) : INode, HasChildren {
 
-    fun withTypeParams(ps: List<String>) = NodeTrait(abstracts, body, defaultNames, ps).also { it.pos = pos }
+    /** operators.cake の trait（Add など）か。+ や * から呼ばれる */
+    var operators = false
+
+    fun withTypeParams(ps: List<String>) = NodeTrait(abstracts, body, defaultNames, ps).also { it.pos = pos; it.operators = operators }
 
     /** メンバーの型。型引数を args に置き換える（省略したときはそのまま）*/
     fun memberTypes(args: List<TypeExpr>): Map<String, TypeExpr> {

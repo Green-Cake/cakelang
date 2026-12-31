@@ -1460,9 +1460,27 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (op == "+" && ((isCon(a, "Char") && numRank(b) == 0) || (numRank(a) == 0 && isCon(b, "Char")))) return CHAR
         if (op == "-" && isCon(a, "Char") && isCon(b, "Char")) return INT
         if (op == "-" && isCon(a, "Char") && numRank(b) == 0) return CHAR
+        operator(n, a, b, op)?.let { return it }
         if (isNumber(a) || isNumber(b)) return TDyn
         if (a is TMeta || b is TMeta) err(n, "$op の型が決まりません（${showTy(a)} と ${showTy(b)}）。型注釈を書いてください")
         err(n, "$op に使えない型です: ${showTy(a)} と ${showTy(b)}")
+    }
+
+    /** 演算子の trait（@Add など）を実装したレコードの演算。規則は node/Operators.kt と同じ */
+    private fun operator(n: AbsNodeBinaryOp, a: Ty, b: Ty, op: String): Ty? {
+        /** t が trait を実装していれば、実装した型として見たもの */
+        fun view(t: Ty, trait: String): TRec? = (t as? TRec)?.let { r ->
+            r.def.ancestors().firstOrNull { d -> d.traits.any { it.name == trait && it.node?.operators == true } }?.let { upcast(r, it) }
+        }
+        fun number(t: Ty) = isNum(t) || isNumber(t)
+        if (op == "-" && (n.left as? NodeConst)?.value == 0) return view(b, "Neg")
+        if (op == "*" && number(b)) return view(a, "Scale")
+        if (op == "*" && number(a)) return view(b, "Scale")
+        if (op == "/" && number(b)) return view(a, "Scale")
+        val self = view(a, Operators.BINARY[op] ?: return null) ?: return null
+        if (b !is TRec) return null
+        assign(b, self, n.right, "$op の右辺")
+        return self
     }
 
     /** java.lang.Number のような、どの数か分からない型 */
@@ -1805,7 +1823,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeBlock -> checkBlock(n.children, env)
         is NodeVar -> {
             val b = (if (n.findRoot) root.find(n.name) else env.find(n.name))
-                ?: err(n, if (n.name == "Self") "Self は型の namespace の中でのみ使えます" else "未定義の変数: ${n.name}" + if (n.name in setOf("fail", "Fail", "failable")) "（なくなりました。Maybe.Null を使ってください）" else "")
+                ?: err(n, if (n.name == "Self") "Self は型の namespace の中でのみ使えます" else "未定義の変数: ${n.name}" + (if (n.name == Matrices.TYPE) "（${Matrices.HINT}）" else "") + if (n.name in setOf("fail", "Fail", "failable")) "（なくなりました。Maybe.Null を使ってください）" else "")
             n.typeArgs?.forEach { typeFromNode(it, env) }
             if (n.typeArgs != null || b.overload) TDyn else instantiate(b.scheme)
         }
@@ -2309,6 +2327,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 }
                 if (enumView(t) != null) err(at, "パターン $p: ${showTy(t)} の値には合いません")
                 if (!unify(lt, t) && !(isNum(lt) && isNum(t))) err(at, "パターン $p: 型が合いません（値: ${showTy(t)}）")
+            }
+            is Pattern.Matrix -> {
+                val def = ((root.find(Matrices.TYPE) ?: env.find(Matrices.TYPE))?.let { prune(infer(p.type, env)) as? TTypeValue }?.of as? TypeEntity.Record)?.def
+                    ?.takeIf { d -> d.fields.map { it.first } == listOf("rows", "cols", "values") } ?: err(p.type, Matrices.HINT)
+                val x = prune(t)
+                if (x is TMeta) x.ref = TRec(def, emptyList())
+                else if (x !is TDyn && !(x is TRec && x.def.isA(def))) err(at, "パターン $p: ${showTy(x)} は行列ではありません")
+                for (sp in p.subs) checkPattern(sp, if (p.size) INT else DOUBLE, env, at, inLet)
             }
             is Pattern.Variant -> {
                 val x = prune(t)

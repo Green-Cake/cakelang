@@ -23,7 +23,7 @@ fun main(args: Array<String>) {
         } else {
             val (iOut, iErr) = capture { CakeRuntime(f.absoluteFile.parentFile).runFile(f) }
             val (cOut, cErr) = capture { CakeCompiler.compile(f).run(CakeRuntime(f.absoluteFile.parentFile)) }
-            fun norm(e: String) = e.lineSequence().first().replace(f.absolutePath, f.name).replace(f.path, f.name)
+            fun norm(e: String) = e.lineSequence().first().replace(f.absolutePath, f.name).replace(f.path, f.name).replace(Regex("<PRELUDE ([^>]*)>"), "$1")
             val expected = if (f.name.endsWith("_parseerror.cake")) f.useLines { it.first() }.removePrefix("//").trim() else null
             val asExpected = expected == null || (iErr.startsWith("CakeError: ") && iErr.contains("パースエラー: $expected"))
             report(f, iOut == cOut && norm(iErr) == norm(cErr) && asExpected,

@@ -6,7 +6,7 @@ class NodeDiv(left: INode, right: INode) : AbsNodeBinaryOp(left, right) {
 
     override fun eval(runtime: CakeRuntime, l: Any, r: Any): Any = when (l) {
         is Number if r is Number -> l.div(r)
-        else -> throw RuntimeException()
+        else -> Operators.binary("/", l, r, this)
     }
 
 }

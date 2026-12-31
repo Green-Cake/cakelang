@@ -55,6 +55,14 @@ sealed class Pattern {
      */
     class Variant(val prefix: INode?, val name: String, val subs: List<Pattern>?) : Pattern()
 
+    /**
+     * [| a, b; c, d |]（要素）/ [| r x c |]（大きさ）
+     *   type … Matrix を指す式
+     *   subs … 要素のパターン（行ごと）か、行数と列数のパターン
+     *   same … 等しくなければならない subs の番号の組（同じ名前を2回書いたもの）
+     */
+    class Matrix(val type: INode, val size: Boolean, val rows: Int, val cols: Int, val subs: List<Pattern>, val same: List<Pair<Int, Int>>) : Pattern()
+
     /** すべての値に合う（_ か名前）*/
     val irrefutable: Boolean get() = this is Wild || this is Bind
 
@@ -62,6 +70,7 @@ sealed class Pattern {
     fun names(): List<String> = when (this) {
         is Bind -> listOf(name)
         is Variant -> subs.orEmpty().flatMap { it.names() }
+        is Matrix -> subs.flatMap { it.names() }
         else -> emptyList()
     }
 
@@ -70,6 +79,11 @@ sealed class Pattern {
         is Bind -> name
         is Lit -> if (value is String) "\"$value\"" else value.toString()
         is Variant -> name + (subs?.joinToString(", ", "[", "]") ?: "")
+        is Matrix -> {
+            val shown = subs.toMutableList()
+            for ((i, j) in same) shown[j] = subs[i]
+            if (size) shown.joinToString(" x ", "[| ", " |]") else shown.chunked(cols).joinToString("; ", "[| ", " |]") { it.joinToString(", ") }
+        }
     }
 }
 
@@ -78,6 +92,7 @@ fun matchPattern(runtime: CakeRuntime, p: Pattern, v: Any, binds: MutableMap<Str
     Pattern.Wild -> true
     is Pattern.Bind -> { binds[p.name] = v; true }
     is Pattern.Lit -> cakeEquals(p.value, v)
+    is Pattern.Matrix -> matchMatrix(runtime, p, v, binds)
     is Pattern.Variant -> {
         val t = (v as? CakeObject)?.type
         val e = t?.enumOf
@@ -91,6 +106,12 @@ fun matchPattern(runtime: CakeRuntime, p: Pattern, v: Any, binds: MutableMap<Str
             }
         }
     }
+}
+
+private fun matchMatrix(runtime: CakeRuntime, p: Pattern.Matrix, v: Any, binds: MutableMap<String, Any>): Boolean {
+    if (!Matrices.matches(v, p.type.evalAt(runtime), if (p.size) -1 else p.rows, if (p.size) -1 else p.cols)) return false
+    fun slot(i: Int) = Matrices.slot(v, p.size, i)
+    return p.same.all { (i, j) -> cakeEquals(slot(i), slot(j)) } && p.subs.indices.all { matchPattern(runtime, p.subs[it], slot(it), binds) }
 }
 
 /** enum の値 v に対する arms の網羅を検査する（_ や名前の枝がなく、ないバリアントがあればエラー）*/
@@ -159,6 +180,7 @@ const val MATCH_PARAM = "\$m"
 /** パターンの中の enum を指す式 */
 fun prefixes(p: Pattern): List<INode> = when (p) {
     is Pattern.Variant -> listOfNotNull(p.prefix) + p.subs.orEmpty().flatMap { prefixes(it) }
+    is Pattern.Matrix -> listOf(p.type) + p.subs.flatMap { prefixes(it) }
     else -> emptyList()
 }
 

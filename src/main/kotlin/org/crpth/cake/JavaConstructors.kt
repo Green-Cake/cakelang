@@ -29,6 +29,7 @@ object JavaConstructors {
         if (c.boxed() in builtin || Modifier.isAbstract(c.modifiers) || c.isArray) emptyList() else c.constructors.toList()
 
     fun applyAll(c: Class<*>, args: List<Any>): Any {
+        if (args.size == 1) JavaFunctions.convert(args[0], c)?.let { return it } // { … } ~ Runnable
         if (args.size > 1) pick(c, args)?.let { return create(c, it, args) }
         var cur: Any = run(c, emptyList(), args[0])
         for (a in args.drop(1)) cur = (cur as? CakeFunction ?: throw noMatch(c, args)).run(a)
@@ -37,6 +38,7 @@ object JavaConstructors {
 
     fun run(c: Class<*>, prev: List<Any>, arg: Any): Any {
         val all = of(c)
+        if (all.isEmpty()) JavaFunctions.convert(arg, c)?.let { return it }
         if (all.isEmpty()) throw RuntimeException("${c.simpleName} は、呼び出して値を作れない型です")
         val got = prev + arg
         if (got.size == 1 && arg === Unit) all.firstOrNull { it.parameterCount == 0 }?.let { return create(c, it, emptyList()) }
@@ -56,11 +58,7 @@ object JavaConstructors {
 
     private fun pick(c: Class<*>, args: List<Any>): Constructor<*>? {
         val ks = of(c).filter { it.parameterCount == args.size }
-        fun specific(a: Constructor<*>, b: Constructor<*>) = JavaArgs.moreSpecific(a.parameterTypes, b.parameterTypes)
-        for (level in JavaArgs.levels) {
-            ks.filter { fits(it, args, level) }
-                .reduceOrNull { a, b -> if (specific(b, a) && !specific(a, b)) b else a }?.let { return it }
-        }
+        for (level in JavaArgs.levels) JavaArgs.best(ks.filter { fits(it, args, level) }, args)?.let { return it }
         return null
     }
 

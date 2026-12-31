@@ -2104,7 +2104,7 @@ object CakeCompiler {
             c.astore(scrut)
             if (m !in types.matchChecked) { c.aload(scrut); k(n); call("matchCheck", mt(CD_void, O, O)) }
             val end = c.newLabel()
-            m.arms.forEachIndexed { i, (p, body) ->
+            m.arms.forEachIndexed { i, (p, body, guard) ->
                 val next = c.newLabel()
                 val mv = vars[i].vars
                 val savedCur = ctx.curSlot
@@ -2126,6 +2126,12 @@ object CakeCompiler {
                     }
                 }
                 patternTest(p, { c.aload(scrut) }, next, mv, n)
+                guard?.let { g ->
+                    if (g is AbsNodeBinaryOp && isCompare(g)) condInt(g)
+                    else if (st(g) == ST.BOOL) prim(g, ST.BOOL)
+                    else { expr(g); k(g); call("guard", mt(CD_boolean, O, O)) }
+                    c.ifeq(next)
+                }
                 expr(body)
                 ctx.curSlot = savedCur
                 c.checkcast(CD_Object) // 枝ごとに違う生成クラスの値でも、合流点では Object
@@ -2134,6 +2140,19 @@ object CakeCompiler {
             }
             c.aload(scrut); k(n); call("matchFail", mt(ClassDesc.of("java.lang.Throwable"), O, O)); c.athrow()
             c.labelBinding(end)
+        }
+
+        /** パターンの定数を積む */
+        private fun literal(x: Any) {
+            when (x) {
+                is Int -> { c.loadConstant(cv(x)); c.invokestatic(CD_Integer, "valueOf", mt(CD_Integer, CD_int)) }
+                is Double -> { c.loadConstant(cv(x)); c.invokestatic(CD_Double, "valueOf", mt(CD_Double, CD_double)) }
+                is String -> c.loadConstant(cv(x))
+                is Boolean -> c.getstatic(CD_Boolean, if (x) "TRUE" else "FALSE", CD_Boolean)
+                is Long -> { c.loadConstant(cv(x)); c.boxPrim(ST.LONG) }
+                is Float -> { c.loadConstant(cv(x)); c.boxPrim(ST.FLOAT) }
+                else -> c.getstatic(ClassDesc.of("kotlin.Unit"), "INSTANCE", ClassDesc.of("kotlin.Unit"))
+            }
         }
 
         /** load で積んだ値がパターン p に合わなければ fail へ飛ぶ。合えば受け取る名前に値を入れる */
@@ -2152,15 +2171,7 @@ object CakeCompiler {
                 }
                 is Pattern.Lit -> {
                     load()
-                    when (val x = p.value) {
-                        is Int -> { c.loadConstant(cv(x)); c.invokestatic(CD_Integer, "valueOf", mt(CD_Integer, CD_int)) }
-                        is Double -> { c.loadConstant(cv(x)); c.invokestatic(CD_Double, "valueOf", mt(CD_Double, CD_double)) }
-                        is String -> c.loadConstant(cv(x))
-                        is Boolean -> c.getstatic(CD_Boolean, if (x) "TRUE" else "FALSE", CD_Boolean)
-                        is Long -> { c.loadConstant(cv(x)); c.boxPrim(ST.LONG) }
-                        is Float -> { c.loadConstant(cv(x)); c.boxPrim(ST.FLOAT) }
-                        else -> c.getstatic(ClassDesc.of("kotlin.Unit"), "INSTANCE", ClassDesc.of("kotlin.Unit"))
-                    }
+                    literal(p.value)
                     call("litEq", mt(CD_boolean, O, O))
                     c.ifeq(fail)
                 }
@@ -2182,39 +2193,70 @@ object CakeCompiler {
                         }, fail, mv, n)
                     }
                 }
+                is Pattern.Seq -> {
+                    val size = p.subs.size
+                    load()
+                    c.loadConstant(cv(if (p.rest < 0) size else p.rest)); c.loadConstant(cv(if (p.rest < 0) 0 else size - p.rest)); c.loadConstant(cv(if (p.rest < 0) 0 else 1))
+                    call("seqParts", mt(CD_OBJ_ARRAY, O, CD_int, CD_int, CD_boolean))
+                    val at = storeArray(fail)
+                    if (p.rest >= 0) patternTest(Pattern.Bind(p.restName!!), { c.aload(at); c.loadConstant(cv(size)); c.aaload() }, fail, mv, n)
+                    parts(p.subs, at, fail, mv, n)
+                }
+                is Pattern.Dict -> {
+                    load(); expr(p.type); call("isRecord", mt(CD_boolean, O, O))
+                    c.ifeq(fail)
+                    p.subs.forEachIndexed { i, sp ->
+                        load(); literal(p.keys[i]); call("dictGet", mt(O, O, O))
+                        val x = c.allocateLocal(TypeKind.REFERENCE)
+                        c.astore(x); c.aload(x)
+                        c.ifnull(fail)
+                        patternTest(sp, { c.aload(x) }, fail, mv, n)
+                    }
+                }
                 is Pattern.Variant -> {
                     val rd = types.patternVariants[p]
                     val rn = rd?.node
                     val rcls = rn?.let { recordClassFor(it) }
                     if (rn != null && rcls != null) {
-                        // バリアントが静的に決まっている: instanceof とフィールドの getfield
-                        val cls = rcls
+                        // バリアントかレコード型が静的に決まっている: instanceof とフィールドの getfield
                         load()
-                        c.instanceOf(cls)
+                        c.instanceOf(rcls)
                         c.ifeq(fail)
                         p.subs?.forEachIndexed { i, sp ->
                             if (sp == Pattern.Wild) return@forEachIndexed
-                            val t = RecordClassGen.jvmType(rn.fields[i].second)
+                            val k = p.fields?.get(i)?.let { f -> rd.fields.indexOfFirst { it.first == f } } ?: i
+                            val (jvm, t) = if (p.byType) types.slotOf(RecordField(rn, k)).let { it.jvm to it.desc } else "f$k" to RecordClassGen.jvmType(rn.fields[k].second)
                             patternTest(sp, {
-                                load(); c.checkcast(cls); c.getfield(cls, "f$i", t)
+                                load(); c.checkcast(rcls); c.getfield(rcls, jvm, t)
                                 ST.ofDesc(t)?.let { box(it) }
                             }, fail, mv, n)
                         }
                         return
                     }
                     load()
-                    p.prefix?.let { expr(it) } ?: c.aconst_null()
+                    if (p.prefix != null && !p.byType) expr(p.prefix) else c.aconst_null()
+                    if (p.byType) expr(p.type) else c.aconst_null()
                     c.loadConstant(cv(p.name))
                     c.loadConstant(cv(p.subs?.size ?: -1))
+                    if (p.fields != null) c.loadConstant(cv(p.fields.joinToString(","))) else c.aconst_null()
                     k(n)
-                    call("isVariant", mt(CD_boolean, O, O, CD_String, CD_int, O))
-                    c.ifeq(fail)
-                    p.subs?.forEachIndexed { i, sp ->
-                        if (sp != Pattern.Wild) patternTest(sp, { load(); c.loadConstant(cv(i)); call("fieldAt", mt(O, O, CD_int)) }, fail, mv, n)
-                    }
+                    call("patternFields", mt(CD_OBJ_ARRAY, O, O, O, CD_String, CD_int, CD_String, O))
+                    parts(p.subs.orEmpty(), storeArray(fail), fail, mv, n)
                 }
             }
         }
+
+        /** 積んである配列を変数に置く。null なら fail へ飛ぶ */
+        private fun storeArray(fail: java.lang.classfile.Label): Int {
+            val at = c.allocateLocal(TypeKind.REFERENCE)
+            c.astore(at); c.aload(at)
+            c.ifnull(fail)
+            return at
+        }
+
+        /** 配列 at の要素を、順に subs に当てる */
+        private fun parts(subs: List<Pattern>, at: Int, fail: java.lang.classfile.Label, mv: Map<String, VarInfo>, n: NodeCall) =
+            subs.forEachIndexed { i, sp -> if (sp != Pattern.Wild) patternTest(sp, { c.aload(at); c.loadConstant(cv(i)); c.aaload() }, fail, mv, n) }
 
         /** (a, _, c) ~ f: 引数を先に（_ は null）、関数を後に計算して、残りを待つ関数を作る */
         private fun partialNode(n: NodeCall) {

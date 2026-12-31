@@ -17,6 +17,10 @@ let Neg: trait { let neg@Self -> Self }              // -a
 // Hash か AutoHash も一緒に実装すること。なければ警告が出て、hashCode はどの値も 0 になる（正しく動くが、値が多いと遅い）
 let Eq: trait { let eq@Self -> Self -> Bool }
 
+// a < b、a <= b、a > b、a >= b と、sort、min、max。b ~ a$compare は、a が小さければ負、同じなら 0、大きければ正。
+// Java の Comparable にもなるので、java.util.TreeMap のキーなどにも使える
+let Ord: trait { let compare@Self -> Self -> Int }
+
 // Java の hashCode。等しい値どうしでは、必ず同じ数にすること。
 // @AutoHash と書くと、すべてのフィールドから計算する Hash の実装をコンパイラが作る
 // （どのフィールドも等しくないと等しくならない eq に使う。一部のフィールドだけを比べる eq などでは、@Hash に自分で書く）

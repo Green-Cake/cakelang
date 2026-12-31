@@ -12,6 +12,25 @@ import java.util.concurrent.ConcurrentHashMap
 //   内側の宣言 → use で名指ししたクラス → 宣言と、use したファイルの名前 → 組み込みと prelude の名前 → .* のクラス
 // ============================================================
 
+/**
+ * 同梱のライブラリ（クラスパスの直下の .cake）。use は、ファイルより先にここを探す（インタプリタ、コンパイル、構文解析で同じ規則）。
+ * 「/」を含むパス（./dict など）は、いつもファイルを指す
+ */
+object CakeLibrary {
+    /** use path が指すライブラリのファイル名。なければ null */
+    fun find(path: String): String? {
+        if ('/' in path || '\\' in path) return null
+        val name = if (path.endsWith(".cake")) path else "$path.cake"
+        if (name == "prelude.cake") return null // いつも読み込んであるので、use するものではない
+        return name.takeIf { CakeLibrary::class.java.getResource("/$it") != null }
+    }
+
+    fun open(name: String): java.io.InputStream? = CakeLibrary::class.java.getResourceAsStream("/$name")
+
+    /** ライブラリを表すキー。エラーの場所にも使う */
+    fun key(name: String) = "<PRELUDE $name>"
+}
+
 /** use `path` で読むファイルの中身を調べる（.* のクラスと、ファイルが宣言する名前のどちらを使うか決めるため）*/
 fun interface UseReader {
     /** (中身, そのファイルの中の use を読むもの)。見つからなければ null */
@@ -20,12 +39,14 @@ fun interface UseReader {
     companion object {
         val NONE = UseReader { null }
 
-        /** dir のファイル。なければ（dir が null なら常に）同梱のライブラリ */
+        /** 同梱のライブラリ。なければ dir のファイル（dir が null ならライブラリだけ）*/
         fun files(dir: File?): UseReader = UseReader { path ->
+            CakeLibrary.find(path)?.let { lib ->
+                return@UseReader CakeLibrary.open(lib)?.use { it.readBytes().toString(Charsets.UTF_8) to files(null) }
+            }
             val n = if (path.endsWith(".cake")) path else "$path.cake"
             val f = dir?.let { d -> File(n).let { if (it.isAbsolute) it else File(d, n) } }?.takeIf { it.isFile }
-            if (f != null) f.readText() to files(f.absoluteFile.parentFile)
-            else UseReader::class.java.getResourceAsStream("/$n")?.use { it.readBytes().toString(Charsets.UTF_8) to files(dir) }
+            f?.let { it.readText() to files(it.absoluteFile.parentFile) }
         }
     }
 }

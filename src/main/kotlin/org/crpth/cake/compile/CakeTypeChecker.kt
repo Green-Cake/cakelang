@@ -727,6 +727,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             val a = classOfStatic(actual)
             // プリミティブとその箱（float と Float など）は同じものとして扱う
             if (a != null && e.clazz.boxed().isAssignableFrom(a.boxed())) return
+            if (conv == Conv.JAVA && a != null && JavaFunctions.accepts(e.clazz, a)) return // 関数 → Runnable など
         }
         expect(actual, expected, n, what)
     }
@@ -1220,7 +1221,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 expect(t, e, f)
                 return t
             }
-            else -> err(f, "ここには関数を置けません（期待: ${showTy(e)}）")
+            else -> err(f, "ここには関数を置けません（期待: ${showTy(e)}）" +
+                if (e is TJava && JavaFunctions.method(e.clazz) != null) "。{ … } ~ ${e.clazz.simpleName} と書けば、その型の値になります" else "")
         }
     }
 
@@ -1644,7 +1646,10 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             }
         }
         // 関数リテラルは、決まった型を文脈にして検査する
-        args.forEachIndexed { i, a -> if (a is NodeFunction) checkFn(a, ps[i], env) }
+        args.forEachIndexed { i, a ->
+            val to = (prune(ps[i]) as? TJava)?.clazz.takeIf { conv == Conv.JAVA }
+            if (a is NodeFunction) { if (to == null || !checkSam(a, to, env)) checkFn(a, ps[i], env) }
+        }
 
         // Java のメソッド・コンストラクタが静的に1つに決まるなら、記録して戻り値の型を使う
         javaRefs[target]?.let { ref ->
@@ -1700,12 +1705,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         err(n, "$op に使えない型です: ${showTy(a)} と ${showTy(b)}")
     }
 
+    /** t が演算子の trait を実装していれば、実装した型として見たもの */
+    private fun operatorView(t: Ty, trait: String): Ty? = recView(t)?.let { r ->
+        r.def.ancestors().firstOrNull { d -> d.traits.any { it.name.substringAfterLast('.') == trait && it.node?.operators == true } }?.let { it.valueTy(upcast(r, it).args) }
+    }
+
     /** 演算子の trait（@Add など）を実装したレコードの演算。規則は node/Operators.kt と同じ */
     private fun operator(n: AbsNodeBinaryOp, a: Ty, b: Ty, op: String): Ty? {
-        /** t が trait を実装していれば、実装した型として見たもの */
-        fun view(t: Ty, trait: String): Ty? = recView(t)?.let { r ->
-            r.def.ancestors().firstOrNull { d -> d.traits.any { it.name == trait && it.node?.operators == true } }?.let { it.valueTy(upcast(r, it).args) }
-        }
+        fun view(t: Ty, trait: String) = operatorView(t, trait)
         fun number(t: Ty) = isNum(t) || isNumber(t)
         if (op == "-" && (n.left as? NodeConst)?.value == 0) return view(b, "Neg")
         if (op == "*" && number(b)) return view(a, "Scale")
@@ -1736,7 +1743,10 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (text(a) && text(b)) return BOOL
         if (isNumber(a) || isNumber(b)) return BOOL
         if (a is TMeta || b is TMeta) err(n, "$op の型が決まりません（${showTy(a)} と ${showTy(b)}）")
-        err(n, "$op で比べられない型です: ${showTy(a)} と ${showTy(b)}")
+        operatorView(a, Operators.ORD)?.let { self ->
+            if (recView(b) != null) { assign(b, self, n.right, "$op の右辺"); return BOOL }
+        }
+        err(n, "$op で比べられない型です: ${showTy(a)} と ${showTy(b)}" + if (recView(a) != null && operatorView(a, Operators.ORD) == null) "（自分の型を比べるには @Ord { impl let compare: … } を実装します）" else "")
     }
 
     private fun compose(n: NodeCompose, env: TEnv): Ty {
@@ -1993,12 +2003,12 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (ms.isEmpty()) return null
         infer(t.target!!, env)
         nodeTypes[t] = TDyn
-        val classes = n.args.map { a ->
-            if (a is NodeFunction) { checkFn(a, TFun(TDyn, TDyn), env); CakeFunction::class.java } else classOfStatic(infer(a, env))
-        }
+        val classes = argClasses(n.args, env)
         val known = classes.filterNotNull()
         // 1つしかなければ、引数の型が分からなくても決まる（引数は実行時に検査する）
-        val m = if (ms.size == 1 && known.size < classes.size) ms[0] else if (known.size < classes.size) return TDyn else pick(ms, known) ?: return TDyn
+        val m = if (ms.size == 1 && known.size < classes.size) ms[0] else if (known.size < classes.size) null else pick(ms, known)
+        checkFns(n.args, m, env)
+        if (m == null) return TDyn
         return returnTy(m).also { javaCalls[n] = JavaCall(m, t.target, n.args, it, def) }
     }
 
@@ -2303,7 +2313,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (args.isEmpty()) return
         if (args.size != c.typeParameters.size) err(n, "${c.simpleName} の型引数は ${c.typeParameters.size} 個です")
         val envT = TEnv(env, typeParams = env.typeParams + def.params.associateBy { it.name })
-        def.javaArgs[c] = args.map { resolveType(it, envT) }
+        def.javaArgs[c] = args.map { if (it is TypeExpr.Name && it.path == listOf("Self")) def.valueTy(def.params) else resolveType(it, envT) }
     }
 
     private fun plainDecl(n: NodeVarDecl, env: TEnv): Ty {
@@ -2586,22 +2596,81 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** v ~ match { … } の値の型（s は v の型）*/
     private fun matchType(n: NodeMatch, s: Ty, env: TEnv): Ty {
         var result: Ty? = null
-        for ((p, body) in n.arms) {
-            val armEnv = TEnv(env)
+        for ((p, body, guard) in n.arms) {
+            var armEnv = TEnv(env)
             checkPattern(p, s, armEnv, n, inLet = false)
+            if (guard != null) {
+                expect(infer(guard, armEnv), BOOL, guard, "match の条件")
+                armEnv = narrowed(guard, armEnv)
+            }
             val t = infer(body, armEnv)
             result = result?.let { join(it, t) } ?: t
         }
-        // enum なら、すべてのバリアントを書くか _ が必要
+        // enum なら、すべてのバリアントを書くか _ が必要（条件の付いた枝は、合わないことがあるので数えない）
         val e = enumView(s)
-        if (e != null && n.arms.none { it.first.irrefutable }) {
-            val vs = n.arms.map { it.first }.filterIsInstance<Pattern.Variant>()
-            val covered = vs.filter { it.subs == null || it.subs.all { x -> x.irrefutable } }.map { it.name }.toSet()
-            val missing = e.def.variants.keys.filter { it !in covered }
+        if (e != null && n.arms.none { it.irrefutable }) {
+            val rows = n.arms.filter { it.guard == null }.map { listOf(it.pattern) }
+            val named = rows.mapNotNull { (it[0] as? Pattern.Variant)?.name }.toSet()
+            val missing = e.def.variants.keys.mapNotNull { v ->
+                if (v !in named) v else uncovered(rows, listOf(e), v)?.first()
+            }
             if (missing.isNotEmpty()) err(n, "match が ${e.def.name} を網羅していません（足りない: ${missing.joinToString()}）")
         }
-        if (e != null || n.arms.any { it.first.irrefutable } || n.arms.none { it.first is Pattern.Variant }) matchChecked += n
+        val variants = n.arms.map { it.pattern }.filterIsInstance<Pattern.Variant>()
+        if (e != null || n.arms.any { it.irrefutable } || variants.isEmpty() || variants.any { it.byType }) matchChecked += n
         return result ?: UNIT
+    }
+
+    /**
+     * 型 tys の値の並びのうち、rows のどの行にも合わないものの例（すべて合えば null）。only は、先頭の enum を 1 つのバリアントに限る
+     *   値を場合に分けるのは、enum、レコード、Seq（要素の数）、Bool。そのほか（数、文字列、Dict、行列など）は、_ か名前がなければ漏れとみなす
+     */
+    private fun uncovered(rows: List<List<Pattern>>, tys: List<Ty>, only: String? = null): List<String>? {
+        if (tys.isEmpty()) return if (rows.isEmpty()) emptyList() else null
+        val t = prune(tys[0])
+        val rest = tys.drop(1)
+        /** 先頭を、中身 types を持つ 1 つの場合に限ったもの。open は、先頭のパターンの中身（この場合に合わなければ null）*/
+        fun case(types: List<Ty>, show: (List<String>) -> String, open: (Pattern) -> List<Pattern>?): List<String>? {
+            val rs = rows.mapNotNull { r ->
+                (if (r[0].irrefutable) types.map { Pattern.Wild } else open(r[0]))?.let { it + r.drop(1) }
+            }
+            return uncovered(rs, types + rest)?.let { listOf(show(it.take(types.size))) + it.drop(types.size) }
+        }
+        fun ofRecord(r: TRec, name: String, isCase: (Pattern.Variant) -> Boolean) = case(
+            r.def.fields.indices.map { fieldTy(r, it) },
+            { xs -> if (xs.all { it == "_" }) name else name + xs.joinToString(", ", "[", "]") },
+        ) { p ->
+            (p as? Pattern.Variant)?.takeIf(isCase)?.let { v ->
+                val d = patternVariants[v]!!
+                r.def.fields.map { (f, _) ->
+                    val at = v.fields?.indexOf(f) ?: d.fields.take(d.ownCount).indexOfFirst { it.first == f }
+                    v.subs?.getOrNull(at) ?: Pattern.Wild
+                }
+            }
+        }
+        val heads = rows.map { it[0] }
+        if (only == null && heads.all { it.irrefutable }) return case(emptyList(), { "_" }) { null } // 分けなくてよい（再帰する enum で終わるように）
+        val ev = enumView(t)
+        if (ev != null) return ev.def.variants.entries.filter { only == null || it.key == only }
+            .firstNotNullOfOrNull { (name, d) -> ofRecord(TRec(d, ev.args), name) { it.name == name } }
+        if (t is TRec && heads.any { it is Pattern.Variant }) return ofRecord(t, t.def.name) { p -> patternVariants[p]?.let { t.def.isA(it) } == true }
+        if (seqElem(t) != null && heads.any { it is Pattern.Seq }) {
+            val el = seqElem(t)!!
+            val most = heads.maxOf { (it as? Pattern.Seq)?.subs?.size ?: 0 }
+            return (0..most + 1).firstNotNullOfOrNull { n ->
+                case(List(n) { el }, { xs -> (if (n > most) xs + "…" else xs).joinToString(", ", "#(", ")") }) { p ->
+                    (p as? Pattern.Seq)?.let { q ->
+                        val k = q.subs.size
+                        if (q.rest < 0) q.subs.takeIf { k == n }
+                        else if (k > n) null else q.subs.take(q.rest) + List(n - k) { Pattern.Wild } + q.subs.drop(q.rest)
+                    }
+                }
+            }
+        }
+        if (isCon(t, "Bool") || t === BOOL) return listOf(true, false).firstNotNullOfOrNull { b ->
+            case(emptyList(), { "$b" }) { p -> emptyList<Pattern>().takeIf { (p as? Pattern.Lit)?.value == b } }
+        }
+        return case(emptyList(), { "_" }) { null }
     }
 
     /** パターン p を型 t の値に当てるときの検査。受け取る名前を env に宣言する */
@@ -2630,8 +2699,29 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 else if (x !is TDyn && !(x is TRec && x.def.isA(def))) err(at, "パターン $p: ${showTy(x)} は行列ではありません")
                 for (sp in p.subs) checkPattern(sp, if (p.size) INT else DOUBLE, env, at, inLet)
             }
+            is Pattern.Seq -> {
+                val x = prune(t)
+                if (x is TMeta) x.ref = seq(fresh())
+                val el = if (x is TDyn) TDyn else seqElem(x) ?: err(at, "パターン $p: ${showTy(x)} は Seq ではありません")
+                p.subs.forEachIndexed { i, sp ->
+                    if (i == p.rest) declare(env, p.restName!!, Binding(Scheme(emptyList(), if (x is TDyn) TDyn else seq(el)), false), at)
+                    checkPattern(sp, el, env, at, inLet)
+                }
+                if (p.rest == p.subs.size) declare(env, p.restName!!, Binding(Scheme(emptyList(), if (x is TDyn) TDyn else seq(el)), false), at)
+            }
+            is Pattern.Dict -> {
+                val def = ((prune(infer(p.type, env)) as? TTypeValue)?.of as? TypeEntity.Record)?.def ?: err(p.type, "Dict がありません")
+                val x = prune(t)
+                if (x is TMeta) x.ref = freshRec(def)
+                val r = prune(x)
+                if (r !is TDyn && !(r is TRec && r.def.isA(def))) err(at, "パターン $p: ${showTy(r)} は Dict ではありません")
+                val (key, value) = if (r is TRec) upcast(r, def).args else listOf(TDyn, TDyn)
+                for (k in p.keys) checkPattern(Pattern.Lit(k), key, env, at, inLet)
+                for (sp in p.subs) checkPattern(sp, value, env, at, inLet)
+            }
             is Pattern.Variant -> {
                 val x = prune(t)
+                if (recordPattern(p, x, env, at, inLet)) return
                 // どの enum のパターンか
                 val def: TEnumDef = p.prefix?.let { pre ->
                     val tv = prune(infer(pre, env))
@@ -2642,6 +2732,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                         p.subs?.forEach { checkPattern(it, TDyn, env, at, inLet) }
                         return
                     }
+                    if (x !is TMeta) err(at, "パターン $p: ${p.name} は enum のバリアントでもレコード型でもありません（値: ${showTy(x)}）")
                     err(at, "パターン $p: ${showTy(x)} は enum ではありません（Enum.${p.name} のように enum の名前を書いてください）")
                 }
                 val rd = def.variants[p.name] ?: err(at, "${def.name} に ${p.name} はありません" + renamed(def, p.name))
@@ -2656,12 +2747,44 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                         ev.args
                     }
                 }
-                val subs = p.subs ?: return
-                if (subs.size != rd.fields.size) err(at, "${rd.name} のフィールドは ${rd.fields.size} 個ですが、パターンは ${subs.size} 個です")
-                val r = TRec(rd, args)
-                subs.forEachIndexed { i, sp -> checkPattern(sp, fieldTy(r, i), env, at, inLet) }
+                checkFields(p, TRec(rd, args), env, at, inLet)
             }
         }
+    }
+
+    /** バリアントやレコードのパターン p の [ ] の中 */
+    private fun checkFields(p: Pattern.Variant, r: TRec, env: TEnv, at: INode, inLet: Boolean) {
+        val subs = p.subs ?: return
+        val d = r.def
+        if (p.fields == null && subs.size != d.ownCount) err(at, "${d.name} のフィールドは ${d.ownCount} 個ですが、パターンは ${subs.size} 個です")
+        subs.forEachIndexed { i, sp ->
+            val k = p.fields?.get(i)?.let { f -> d.fields.indexOfFirst { it.first == f }.also { if (it < 0) err(at, "${d.name} に $f というフィールドはありません") } } ?: i
+            checkPattern(sp, fieldTy(r, k), env, at, inLet)
+        }
+    }
+
+    /** p がレコード型のパターンなら、検査して true。enum のバリアントなら false */
+    private fun recordPattern(p: Pattern.Variant, x: Ty, env: TEnv, at: INode, inLet: Boolean): Boolean {
+        if (p.prefix == null) {
+            if (enumView(x)?.def?.let { it.variants.containsKey(p.name) || x !is TDyn } == true) return false
+            if (env.find(p.name) == null) return false
+        } else if ((prune(infer(p.prefix, env)) as? TTypeValue)?.of is TypeEntity.Enum) return false
+        val def = ((prune(infer(p.type, env)) as? TTypeValue)?.of as? TypeEntity.Record)?.def?.takeIf { it.enumOf == null && it.baseOf == null }
+            ?: if (p.prefix == null && x is TDyn) return false else err(at, "パターン $p: ${p.name} は enum のバリアントでもレコード型でもありません")
+        p.byType = true
+        if (x is TDyn) { // enum のバリアントかもしれないので、実行時に決める
+            p.subs?.forEach { checkPattern(it, TDyn, env, at, inLet) }
+            return true
+        }
+        val e = TypeEntity.Record(def)
+        val r = when {
+            x is TMeta -> freshRec(def).also { x.ref = it }
+            x is TRec && x.def.isA(def) -> upcast(x, def)
+            else -> narrowTo(x, e) as? TRec ?: err(at, "パターン $p: ${showTy(x)} の値には合いません")
+        }
+        patternVariants[p] = def
+        checkFields(p, r, env, at, inLet)
+        return true
     }
 
     /** Self を t に置き換えた型 */
@@ -2902,6 +3025,34 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         return c.takeIf { it.methods.count { m -> m.name == name && !m.isBridge } > 1 }
     }
 
+    /** Java に渡す引数のクラス（分からなければ null）。{ … } は、渡す先が決まってから checkFns で検査する */
+    private fun argClasses(args: List<INode>, env: TEnv): List<Class<*>?> =
+        args.map { a -> if (a is NodeFunction) CakeFunction::class.java else classOfStatic(infer(a, env)) }
+
+    /** 引数の { … } を、選んだメソッド m の引数の型に合わせて検査する。m が実行時に決まる（null）なら、型は決めない */
+    private fun checkFns(args: List<INode>, m: Executable?, env: TEnv) = args.forEachIndexed { i, a ->
+        if (a is NodeFunction && (m == null || !checkSam(a, m.parameterTypes[i], env))) checkFn(a, TFun(TDyn, TDyn), env)
+    }
+
+    /** 関数型 interface の c に渡す { … } の検査。c が関数型 interface でなければ false */
+    private fun checkSam(f: NodeFunction, c: Class<*>, env: TEnv): Boolean {
+        val m = JavaFunctions.method(c) ?: return false
+        val ps = m.parameterTypes.map { javaTy(it) }.ifEmpty { listOf(UNIT) }
+        if (f.arity > ps.size) err(f, "${JavaFunctions.name(m)} が渡す値は ${m.parameterCount} 個ですが、関数の引数が ${f.arity} 個あります")
+        val r = fresh()
+        val rest = fresh()
+        checkFn(f, fn(*(ps.take(f.arity) + rest).toTypedArray()), env)
+        if (f.arity == ps.size) unify(rest, r)
+        else if (prune(rest).let { it !is TFun && it !is TDyn && it !is TMeta })
+            err(f, "${JavaFunctions.name(m)} は値を ${ps.size} 個渡しますが、関数の引数は ${f.arity} 個です")
+        else expect(rest, fn(*(ps.drop(f.arity) + r).toTypedArray()), f)
+        val to = m.returnType
+        val from = classOfStatic(r)
+        if (to != Void.TYPE && from != null && !(from == Unit::class.java && !to.isPrimitive) && !JavaArgs.accepts(to, from, JavaArgs.levels.last))
+            err(f, "${JavaFunctions.name(m)} に渡す関数は ${showTy(javaTy(to))} を返す必要があります（実際: ${showTy(r)}）")
+        return true
+    }
+
     /** (args…) ~ T.m / (args…) ~ obj$m。引数の数が合うメソッドがなければ null（1つずつ渡す規則にまかせる）*/
     private fun javaCallSite(n: NodeCall, target: INode, c: Class<*>, env: TEnv): Ty? {
         val name = if (target is NodeDollar) target.name else (target as NodeMember).name
@@ -2911,24 +3062,25 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val instances = all.filter { !Modifier.isStatic(it.modifiers) && it.parameterCount == (if (target is NodeDollar) k else k - 1) }
         if (instances.isEmpty() && (target is NodeDollar || statics.isEmpty())) return null
 
-        val classes = n.args.map { a ->
-            if (a is NodeFunction) { checkFn(a, TFun(TDyn, TDyn), env); CakeFunction::class.java } else classOfStatic(infer(a, env))
-        }
+        val classes = argClasses(n.args, env)
         nodeTypes[target] = TDyn
         if (target is NodeDollar) inferred.remove(target.target) else inferred.remove((target as NodeMember).target)
         val known = classes.filterNotNull()
-        if (known.size < classes.size) return TDyn // 実行時に選ぶ
+        fun dynamic(): Ty { checkFns(n.args, null, env); return TDyn } // 実行時に選ぶ
+        if (known.size < classes.size) return dynamic()
         fun call(m: Method, receiver: INode?, args: List<INode>): Ty {
+            if (m.parameterCount > 0) checkFns(args, m, env) else checkFns(args, null, env)
+            if (receiver is NodeFunction) checkFns(listOf(receiver), null, env)
             val jc = JavaCall(JavaArgs.accessible(m, c), receiver, args, returnTy(m))
             javaCalls[n] = jc
             return jc.resultType
         }
-        if (target is NodeDollar) return pick(instances, known)?.let { call(it, target.target, n.args) } ?: TDyn
+        if (target is NodeDollar) return pick(instances, known)?.let { call(it, target.target, n.args) } ?: dynamic()
         // 引数なしの static は unit を1つ渡して呼ぶ
         if (k == 1 && known[0] == Unit::class.java) statics.firstOrNull { it.parameterCount == 0 }?.let { return call(it, null, n.args) }
         pick(statics, known)?.let { return call(it, null, n.args) }
         if (c.isAssignableFrom(known.last())) pick(instances, known.dropLast(1))?.let { return call(it, n.args.last(), n.args.dropLast(1)) }
-        return TDyn
+        return dynamic()
     }
 
     /** コンストラクタ: let で束縛した `クラス`<型> か、その場の `クラス`<型> */
@@ -2946,16 +3098,22 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** (args…) ~ T（<型> なし）: 引数の数と静的な型から、コンストラクタを1つ選ぶ */
     private fun constructorSite(n: NodeCall, target: INode, c: Class<*>, env: TEnv): Ty {
         val all = JavaConstructors.of(c)
+        if (JavaFunctions.method(c) != null && n.args.size == 1) { // { … } ~ Runnable
+            val a = n.args[0]
+            if (a is NodeFunction) checkSam(a, c, env)
+            else prune(infer(a, env)).let { t -> classOfStatic(t)?.let { if (!JavaArgs.accepts(c, it, 0)) err(n, "${c.simpleName} にできるのは関数だけです（実際: ${showTy(t)}）") } }
+            return javaTy(c)
+        }
         if (all.isEmpty()) err(n, "${c.simpleName} は、呼び出して値を作れない型です")
         if (n.target !== target) return applyArgs(infer(n.target, env), n.args, env, n) // (b) ~ ((a) ~ T)
-        val classes = n.args.map { a ->
-            if (a is NodeFunction) { checkFn(a, TFun(TDyn, TDyn), env); CakeFunction::class.java } else classOfStatic(infer(a, env))
-        }
+        val classes = argClasses(n.args, env)
         val k = n.args.size
         val more = all.any { it.parameterCount > k } // 続きを待つ関数になるかもしれない
         val known = classes.filterNotNull()
+        if (known.size < k) checkFns(n.args, null, env)
         if (known.size < k) return if (more || all.any(JavaArgs::throwing)) TDyn else javaTy(c)
         val ctor = (if (k == 1 && known[0] == Unit::class.java) all.firstOrNull { it.parameterCount == 0 } else null) ?: pick(all, known)
+        checkFns(n.args, ctor?.takeIf { it.parameterCount > 0 }, env)
         if (ctor == null) {
             if (more || all.any { it.parameterCount == k }) return TDyn // 実行時に選ぶ
             err(n, "${c.simpleName} に、引数が $k 個のコンストラクタはありません")

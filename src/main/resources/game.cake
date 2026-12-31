@@ -113,7 +113,7 @@ namespace Game {
     // 音を鳴らす係。画面が止まらないように、別のスレッドで鳴らす。音の出ない環境では何もしない
     let Speaker: [clips@java.util.HashMap, worker@java.util.concurrent.ExecutorService] {
         let play@Tone -> Self -> Unit: { t, self |
-            ({ (t ~ self$clip) ~ replay } ~ Swing.Task) ~ $worker$submit<java.lang.Runnable>
+            { (t ~ self$clip) ~ replay } ~ $worker$submit<java.lang.Runnable>
             unit
         }
         // 一度作った音は、とっておいて使い回す
@@ -306,7 +306,7 @@ namespace Game {
         @java.lang.Runnable { impl let run: { self |
             var next@Long: unit ~ java.lang.System.nanoTime
             loop {
-                (({ (unit ~ java.lang.System.nanoTime) ~ $stage$frame } ~ Swing.Task) ~ EventQueue.invokeAndWait)$get
+                ({ (unit ~ java.lang.System.nanoTime) ~ $stage$frame } ~ EventQueue.invokeAndWait)$get
                 next: (next + $gap, unit ~ java.lang.System.nanoTime) ~ java.lang.Math.max<Long, Long>
                 let wait: next - (unit ~ java.lang.System.nanoTime)
                 wait > 0L ~ if { (wait ~ java.util.concurrent.TimeUnit.NANOSECONDS$sleep)$get }

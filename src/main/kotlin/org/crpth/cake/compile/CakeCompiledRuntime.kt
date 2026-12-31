@@ -213,12 +213,14 @@ object CakeRT {
     // ---- 静的に解決した Java の呼び出し ----
 
     @JvmStatic fun nativeError(e: Throwable, node: Any): RuntimeException {
+        if (e is CakeError && e.trace.isEmpty()) e.addCallSite((node as INode).pos) // 関数型 interface から呼んだ関数の、戻り値などの間違い
         if (e is CakeError || e is ReturnSignal || e is CompiledReturn) return e as RuntimeException
         return CakeError("ネイティブのメソッドが例外を投げました: $e", (node as INode).pos, e)
     }
 
     /** 静的に決まったコンストラクタの中の例外 */
     @JvmStatic fun constructorError(e: Throwable, node: Any, name: String): RuntimeException {
+        if (e is CakeError && e.trace.isEmpty()) e.addCallSite((node as INode).pos) // 関数型 interface から呼んだ関数の、戻り値などの間違い
         if (e is CakeError || e is ReturnSignal || e is CompiledReturn) return e as RuntimeException
         return CakeError("$name のコンストラクタが例外を投げました: $e", (node as INode).pos, e)
     }
@@ -474,19 +476,21 @@ object CakeRT {
     // ---- match ----
 
     /** v がバリアント name か（enum が null なら、v の enum のバリアントを名前で見る）。fields はパターンのフィールドの数（見ないなら -1）*/
-    @JvmStatic fun isVariant(v: Any, enum: Any?, name: String, fields: Int, node: Any): Boolean {
-        val t = (v as? CakeObject)?.type ?: return false
-        val e = t.enumOf ?: return false
-        if (t.variantName != name || (enum != null && enum !== e)) {
-            if (enum != null && enum !is CakeEnum) throw CakeError("enum ではありません: $enum", (node as INode).pos)
-            return false
-        }
-        if (fields >= 0 && fields != t.fields.size)
-            throw CakeError("${t.label} のフィールドは ${t.fields.size} 個ですが、パターンは $fields 個です", (node as INode).pos)
-        return true
+    /** Patterns.fields と同じ（names は , で区切ったフィールドの名前）*/
+    @JvmStatic fun patternFields(v: Any, enum: Any?, type: Any?, name: String, count: Int, names: String?, node: Any): Array<Any?>? {
+        val pos = ((node as NodeCall).target as INode).pos
+        if (enum != null && enum !is CakeEnum) throw CakeError("enum ではありません: $enum", pos)
+        return try { Patterns.fields(v, enum, type, name, count, names?.split(',')) }
+        catch (e: RuntimeException) { throw if (e is CakeError) e else CakeError(e.message ?: "match", pos) }
     }
 
-    @JvmStatic fun fieldAt(v: Any, i: Int): Any = (v as CakeObject).cakeField(i)
+    @JvmStatic fun seqParts(v: Any, front: Int, back: Int, rest: Boolean): Array<Any?>? = Patterns.seqParts(v, front, back, rest)
+    @JvmStatic fun isRecord(v: Any, type: Any): Boolean = Patterns.isRecord(v, type)
+    @JvmStatic fun dictGet(v: Any, k: Any): Any? = Patterns.dictGet(v, k)
+
+    /** match の枝の条件 */
+    @JvmStatic fun guard(v: Any, node: Any): Boolean = v as? Boolean ?: throw CakeError(
+        "match の条件は Bool である必要があります（渡された値: ${CakeRuntime.typeOf(v).label}）", (node as INode).pos)
 
     @JvmStatic fun isMatrix(v: Any, type: Any, rows: Int, cols: Int): Boolean = Matrices.matches(v, type, rows, cols)
     @JvmStatic fun matrixSlot(v: Any, size: Boolean, i: Int): Any = Matrices.slot(v, size, i)
@@ -498,7 +502,7 @@ object CakeRT {
     @JvmStatic fun matchCheck(v: Any, node: Any) {
         val m = (node as NodeCall).target as NodeMatch
         try {
-            checkExhaustive(m.arms.map { it.first }, v)
+            checkExhaustive(m.arms, v) { false }
         } catch (e: RuntimeException) {
             if (e is CakeError) throw e
             throw CakeError(e.message ?: "match", m.pos)
@@ -753,14 +757,14 @@ class FileSourceSet(main: File) : CakeSourceSet {
         return f.relativeToOrSelf(root).invariantSeparatorsPath to f.readText()
     }
 
-    /** ファイルがなければ、同梱のライブラリ（インタプリタの use と同じ規則。キーは "<PRELUDE name.cake>"）*/
+    /** 同梱のライブラリ。なければファイル（インタプリタの use と同じ規則。キーは "<PRELUDE name.cake>"）*/
     override fun resolve(fromKey: String, path: String): String {
+        CakeLibrary.find(path)?.let { return CakeLibrary.key(it) }
         val name = if (path.endsWith(".cake")) path else "$path.cake"
         if (libraryName(fromKey) == null) {
             val f = File(name).let { if (it.isAbsolute) it else File(File(fromKey).parentFile, name) }
             if (f.isFile) return f.canonicalPath
         }
-        if (CakeRuntime::class.java.getResource("/$name") != null) return "<PRELUDE $name>"
         throw RuntimeException("use: ファイルが見つかりません: $path")
     }
 
@@ -821,7 +825,7 @@ object CakeLinker {
     fun children(n: INode): List<INode> = when (n) {
         is NodeBlock -> n.children
         // v ~ match { … } の match は、子としてはたどらない（値として使う match の lambda から循環するため）
-        is NodeCall -> (n.target as? NodeMatch)?.takeIf { n.args.size == 1 }?.let { m -> n.args + m.arms.flatMap { (p, b) -> prefixes(p) + b } }
+        is NodeCall -> (n.target as? NodeMatch)?.takeIf { n.args.size == 1 }?.let { m -> n.args + m.arms.flatMap { (p, b, g) -> prefixes(p) + listOfNotNull(g) + b } }
             ?: (listOf(n.target) + n.args)
         is NodeMatch -> listOf(n.lambda)
         is NodePatternDecl -> prefixes(n.pattern) + n.init
@@ -1536,8 +1540,9 @@ class CakeResolver(private val builtins: Set<String>) {
             if (!l.fn.fast) { interpret(n, l); return }
             // v ~ match { … }: 枝ごとに、パターンが受け取る名前と、ブロックの let を、その枝だけで見える変数にする
             walk(n.args[0], l)
-            res.matchVars[n] = m.arms.map { (p, body) ->
-                prefixes(p).forEach { walk(it, l) }
+            res.matchVars[n] = m.arms.map { (p, body, guard) ->
+                val unused = unusedTypes(p)
+                prefixes(p).forEach { if (it !in unused) walk(it, l) }
                 val info = InlineInfo()
                 val arm = Lex(l, l.fn, false, info)
                 val mv = LinkedHashMap<String, VarInfo>()
@@ -1546,6 +1551,7 @@ class CakeResolver(private val builtins: Set<String>) {
                     mv[x] = v
                     arm.names[x] = v to -1
                 }
+                guard?.let { walk(it, arm) }
                 walk(body, arm)
                 ArmVars(mv, info)
             }

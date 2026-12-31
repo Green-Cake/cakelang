@@ -40,5 +40,6 @@ fun widen(v: Any, to: Class<*>): Any? {
 fun toJavaArg(v: Any, to: Class<*>): Any? = when {
     to.boxed().isInstance(v) -> v
     v is Double && to.boxed() == Float::class.javaObjectType -> v.toFloat()
+    to.isInterface -> org.crpth.cake.JavaFunctions.convert(v, to) // 関数 → Runnable など
     else -> widen(v, to)
 }

@@ -12,7 +12,7 @@
 | `var 名前: 式`、`var 名前@型: 式` | 変えられる変数 | [基本](01-basics.md#変数) |
 | `名前: 式` | 代入 | [基本](01-basics.md#変数) |
 | `let (a, b): 式`、`let (a, _rest): 式`、`let (a, _mid, z): 式` | 分解（`var` も可） | [基本](01-basics.md#分解) |
-| `let Maybe.Value[x]: 式`、`let [\| a, b \|]: 式` | パターンで受け取る | [enum と match](06-enum-and-match.md#let-で受け取る) |
+| `let Maybe.Value[x]: 式`、`let #(a, _rest): 式`、`let [\| a, b \|]: 式` | パターンで受け取る | [enum と match](06-enum-and-match.md#let-で受け取る) |
 | `let f<Int>: 式`、`let f<A, B>: 式` | オーバーロード | [関数](02-functions.md#オーバーロード) |
 | `let f<T!>@T! -> T!: 式` | 型引数の宣言（省略可） | [型](09-types.md#型引数) |
 | `return`、`return 式` | 関数から戻る | [関数](02-functions.md#return) |
@@ -47,6 +47,7 @@
 | `a..b`、`a..<b` | 範囲 | [制御の流れ](03-control-flow.md#for-と範囲) |
 | `a ? b` | 値がないか、失敗なら `b` | [T? と Seq](05-maybe-and-seq.md) |
 | `match { パターン => 式 }` | パターンで分ける関数 | [enum と match](06-enum-and-match.md#match) |
+| `match { パターン \| 条件 => 式 }` | 条件の付いた枝 | [enum と match](06-enum-and-match.md#条件を付ける) |
 | `java.lang.Math`、`` `java.lang.Math` `` | Java のクラス | [モジュールと Java](10-modules-and-java.md#java-のクラスを使う) |
 
 ## 型の宣言

@@ -243,7 +243,10 @@ v$hello ~ outln
 | 一部を変えたコピー | 自分で書く | `p ~ [x: 2]` |
 | 値がないこと | `null`、`Optional<T>` | `T?`（`Maybe<T>`） |
 | interface | `interface` / `implements` | `trait` / `@Trait { impl let … }` |
+| ラムダを Java に渡す | `words.sort((a, b) -> …)` | `{ a, b \| … } ~ words$sort` |
+| 大小の比較 | `Comparable` と `compareTo` | `@Ord` と、`a < b` |
 | 直和型 | `sealed interface` と `record` | `enum` |
+| 値の形で分ける | `case Person(var n, var a) when a < 18` | `Person[n, a] \| a < 18 =>` |
 | 継承 | `class T extends U` | `let T: [...] <- U[...]` |
 | 演算子の定義 | できない | `@Add`、`@Mul` などの trait |
 | 型引数の宣言 | `<T> T id(T x)` | `let id@T! -> T!` |
@@ -262,8 +265,8 @@ Cake のすべての文法を、同じことをする Java のコードと並べ
 | [3. 制御の流れ](docs/guide/03-control-flow.md) | `if`、`for`、範囲、`loop`、途中で抜ける方法、エラー |
 | [4. レコード](docs/guide/04-records.md) | 宣言、コピー、メソッドと `self`、静的なメンバー、後から足すメンバー |
 | [5. T? と Seq](docs/guide/05-maybe-and-seq.md) | `null` の代わり、失敗を表す `Result`、列と遅延評価、`Dict` と `Set` |
-| [6. enum と match](docs/guide/06-enum-and-match.md) | バリアント、パターンの種類、網羅の検査、共通のメンバー |
-| [7. trait と演算子](docs/guide/07-traits.md) | trait、Java の interface、演算子の定義、`Eq` と `Hash` |
+| [6. enum と match](docs/guide/06-enum-and-match.md) | バリアント、パターンの種類と条件、網羅の検査、共通のメンバー |
+| [7. trait と演算子](docs/guide/07-traits.md) | trait、Java の interface、演算子の定義、`Eq`、`Hash`、`Ord` |
 | [8. 継承](docs/guide/08-inheritance.md) | `<-`、上書き、`super`、Java のクラスの継承 |
 | [9. 型](docs/guide/09-types.md) | 型の書き方、推論、型引数、動的な型、`is` |
 | [10. モジュールと Java](docs/guide/10-modules-and-java.md) | `namespace`、`use`、Java との行き来 |
@@ -326,7 +329,6 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 - 書き出した jar には、Cake のソースも入ります。
 - `Result` が受け止めるのは例外と `panic` です。メモリ不足やスタックあふれなど、Java の `Error` は受け止めません。
 - メソッド（`obj$m`）どうしが末尾で呼び合う再帰は、深く続けるとスタックを使い切ります。
-- Cake の関数を、Java の関数型 interface の場所へ直接渡すことはできません。
 - Cake の trait を、Java のクラスで実装することはできません。
 - 型を書いていない引数の型が決まらないと、型エラーになることがあります。そのときは `@Int -> Int` のように書いてください。
 - エラーメッセージは日本語だけです。

@@ -54,14 +54,28 @@ object JavaArgs {
 
     /** 型 from の値を、引数の型 to に、level までの変換で渡せるか */
     fun accepts(to: Class<*>, from: Class<*>, level: Int): Boolean =
-        to.boxed().isAssignableFrom(from.boxed()) ||
+        to.boxed().isAssignableFrom(from.boxed()) || JavaFunctions.accepts(to, from) ||
             (level >= 1 && canWiden(from, to)) ||
             (level >= 2 && from.boxed() == Double::class.javaObjectType && to.boxed() == Float::class.javaObjectType)
 
-    private fun sub(a: Class<*>, b: Class<*>) = b.boxed().isAssignableFrom(a.boxed()) || canWiden(a, b)
+    private fun sub(a: Class<*>, b: Class<*>) = b.boxed().isAssignableFrom(a.boxed()) || canWiden(a, b) || JavaFunctions.prefers(a, b)
 
     /** a の引数の型が、どれも b の引数の型と同じか、より具体的か */
     fun moreSpecific(a: Array<Class<*>>, b: Array<Class<*>>) = a.indices.all { sub(a[it], b[it]) }
+
+    /**
+     * 当てはまるもの ms のうち、最も具体的なもの。関数を渡す先の interface が違うだけで決まらなければ、エラーにする
+     * （そのほかの決まらないものは、先に見つけたもの）
+     */
+    fun <T : java.lang.reflect.Executable> best(ms: List<T>, args: List<Any>): T? {
+        fun better(a: T, b: T) = moreSpecific(a.parameterTypes, b.parameterTypes)
+        val r = ms.reduceOrNull { a, b -> if (better(b, a) && !better(a, b)) b else a } ?: return null
+        ms.firstOrNull { m -> !better(r, m) && args.indices.any { i -> m.parameterTypes[i] != r.parameterTypes[i] && listOf(m, r).any { JavaFunctions.convertsOnly(args[i], it.parameterTypes[i]) } } }?.let { m ->
+            fun show(e: T) = e.parameterTypes.joinToString(", ") { it.simpleName }
+            throw RuntimeException("${r.declaringClass.simpleName} の ${if (r is Method) r.name else "コンストラクタ"} は、(${show(r)}) と (${show(m)}) のどちらにも渡せます。関数を { … } ~ 型 の形で渡してください")
+        }
+        return r
+    }
 
     /**
      * 公開されていないクラス（や、モジュールが外に出していないパッケージのクラス）の public メソッドは直接呼べないので、
@@ -208,7 +222,7 @@ class CakeNativeMethod(
     /** 引数の数が合うもののうち、変換のいちばん少ない段階で当てはまるものから、最も具体的なもの */
     private fun pick(args: List<Any>, which: (Method) -> Boolean): Method? {
         val ms = candidates.filter { which(it) && it.parameterCount == args.size }
-        for (level in JavaArgs.levels) mostSpecific(ms.filter { fits(it, args, level) })?.let { return it }
+        for (level in JavaArgs.levels) JavaArgs.best(ms.filter { fits(it, args, level) }, args)?.let { return it }
         return null
     }
 
@@ -253,12 +267,6 @@ class CakeNativeMethod(
 
     private fun fits(m: Method, args: List<Any>, level: Int = JavaArgs.levels.last) =
         args.size <= m.parameterCount && args.indices.all { JavaArgs.accepts(m.parameterTypes[it], args[it].javaClass, level) }
-
-    private fun moreSpecific(a: Method, b: Method) = JavaArgs.moreSpecific(a.parameterTypes, b.parameterTypes)
-
-    // 当てはまるうち、最も具体的なもの
-    private fun mostSpecific(list: List<Method>): Method? =
-        list.reduceOrNull { a, b -> if (moreSpecific(b, a) && !moreSpecific(a, b)) b else a }
 
     // <...> 指定時は、型に合わせて変換・検査する
     private fun convert(i: Int, a: Any): Any {

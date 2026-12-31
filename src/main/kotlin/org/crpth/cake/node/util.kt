@@ -84,8 +84,8 @@ fun cakeCompare(l: Any, r: Any): Int = when {
     l is Char && r is Char -> l.compareTo(r)
     l is Char && r is String -> l.toString().compareTo(r)
     l is String && r is Char -> l.compareTo(r.toString())
-    else -> throw RuntimeException(
-        "比較できない型です"
+    else -> Operators.compare(l, r) ?: throw RuntimeException(
+        "大小を比べられない値です: $l と $r" + if (l is org.crpth.cake.CakeObject) "（自分の型を比べるには @Ord { impl let compare: … } を実装します）" else ""
     )
 }
 

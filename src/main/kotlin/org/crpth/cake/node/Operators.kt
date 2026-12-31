@@ -11,6 +11,7 @@ import org.crpth.cake.func.CakeFunction
  *   -a    → Neg（a$neg）
  *   a = b → Eq（b ~ a$eq。なければフィールドどうしを比べる）。Java の equals にもなる
  *   hashCode → Hash（a$hash）
+ *   a < b など → Ord（b ~ a$compare が負か）。sort、min、max と、Java の Comparable にもなる
  *   a * 数、数 * a → Scale（数 ~ a$scale）    a / 数 → Scale（数 ~ a$unscale）
  */
 object Operators {
@@ -19,7 +20,12 @@ object Operators {
     const val FILE = "operators"
 
     /** 演算子の trait と、そのメンバー */
-    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq", "Hash" to "hash", "At" to "at")
+    val MEMBERS = mapOf("Add" to "add", "Sub" to "sub", "Mul" to "mul", "Div" to "div", "Neg" to "neg", "Scale" to "scale", "Show" to "show", "Eq" to "eq", "Hash" to "hash", "At" to "at", "Ord" to "compare")
+
+    /** @Ord を書いた型の本体に、パーサーが足す Java の Comparable の実装 */
+    const val ORD = "Ord"
+    const val COMPARABLE = "java.lang.Comparable"
+    const val COMPARABLE_BODY = "impl let compareTo: { o, self | o ~ self\$compare }"
 
     /** @AutoHash: パーサーが、autoHash を呼ぶ Hash の実装に直す */
     const val AUTO_HASH = "AutoHash"
@@ -31,6 +37,9 @@ object Operators {
     /** 値 v の型が trait を実装しているか */
     private fun implements(v: Any, trait: String): Boolean =
         v is CakeObject && v.type.ancestors().any { t -> t.initialize(); t.traits.any { it.source.operators && it.simpleName == trait } }
+
+    /** 引数 args を渡して、self のメンバーを呼ぶ */
+    fun member(self: Any, member: String, vararg args: Any): Any = call(self, member, *args)
 
     private fun call(self: Any, member: String, vararg args: Any): Any {
         var f = (self as CakeObject).type.traitMember(member)
@@ -52,11 +61,24 @@ object Operators {
     /** Eq を実装した型の値 l と、r が等しいか。実装していなければ null */
     fun equal(l: Any, r: Any?): Boolean? =
         if (l !is CakeObject || !implements(l, "Eq")) null
-        else r is CakeObject && implements(r, "Eq") && (l.type.isA(r.type) || r.type.isA(l.type) || sameEnumEq(l, r)) && call(l, "eq", r) == true
+        else r is CakeObject && implements(r, "Eq") && (l.type.isA(r.type) || r.type.isA(l.type) || sameEnum(l, r, "Eq")) && call(l, "eq", r) == true
 
-    /** 同じ enum の値で、enum の本体に @Eq があるか（違うバリアントどうしも、その eq で比べる）*/
-    private fun sameEnumEq(l: CakeObject, r: CakeObject): Boolean =
-        l.type.enumOf != null && l.type.enumOf === r.type.enumOf && l.type.enumOf!!.base?.traits?.any { it.source.operators && it.simpleName == "Eq" } == true
+    /** 同じ enum の値で、enum の本体に trait の実装があるか（違うバリアントどうしも、その eq などで比べる）*/
+    private fun sameEnum(l: CakeObject, r: CakeObject, trait: String): Boolean =
+        l.type.enumOf != null && l.type.enumOf === r.type.enumOf && l.type.enumOf!!.base?.traits?.any { it.source.operators && it.simpleName == trait } == true
+
+    /** Ord を実装した型の値 l と r の大小（負、0、正）。実装していないか、比べられない型どうしなら null */
+    fun compare(l: Any, r: Any): Int? {
+        if (l !is CakeObject || r !is CakeObject || !implements(l, ORD) || !implements(r, ORD)) return null
+        if (!l.type.isA(r.type) && !r.type.isA(l.type) && !sameEnum(l, r, ORD) && !sameParent(l, r)) return null
+        return call(l, "compare", r).let { it as? Int ?: throw RuntimeException("${l.type.label} の compare は Int を返してください: $it") }
+    }
+
+    /** Ord を実装した同じ親から継承した型どうしか */
+    private fun sameParent(l: CakeObject, r: CakeObject): Boolean {
+        val up = r.type.ancestors().toSet()
+        return l.type.ancestors().any { t -> t in up && t.traits.any { it.source.operators && it.simpleName == ORD } }
+    }
 
     /** Hash を実装した型の値のハッシュ値。Eq だけなら、等しい値で違う数にならないように 0。どちらもなければ null */
     fun hash(v: CakeObject): Int? = when {

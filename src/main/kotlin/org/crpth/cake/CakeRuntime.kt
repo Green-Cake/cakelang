@@ -464,7 +464,7 @@ class CakeRuntime(
         if (guest) scope.declare(BuiltinMaybe.NAME, BuiltinMaybe.variable()) else BuiltinMaybe.install(this) // 組み込みの enum Maybe
         if (guest) scope.declare(BuiltinResult.NAME, BuiltinResult.variable()) else BuiltinResult.install(this)
         scope.weak = WEAK_NAMES.toMutableSet()
-        if (guest) markLibraryLoaded(nativeCakeFilePathName("list.cake")) // namespace Seq { … } は、元のランタイムが読み込んである
+        if (guest) markLibraryLoaded(CakeLibrary.key("list.cake")) // namespace Seq { … } は、元のランタイムが読み込んである
 
         if (withPrelude) loadPrelude()
 
@@ -492,26 +492,15 @@ class CakeRuntime(
         }
     }
 
-    private fun nativeCakeFilePathName(path: String) = "<PRELUDE $path>"
-
     /**
      * use path
-     *   prelude の読み込み中 … 同梱のライブラリ（クラスパスの /path.cake）
-     *   それ以外 … ファイル。なければ同梱のライブラリ（use `dataframe` など。namespace の遅延初期化の中からも使える）
+     *   同梱のライブラリ（クラスパスの /path.cake）。なければファイル（CakeLibrary）
      */
     fun useFile(path: String) {
-        val file = if (isLoadingPrelude) null else resolveOrNull(path)
-        if (file == null) {
-            val name = if (path.endsWith(".cake")) path else "$path.cake"
-            val key = nativeCakeFilePathName(name)
-            val stream = CakeRuntime::class.java.getResourceAsStream("/$name")
-            if (stream == null) {
-                if (isLoadingPrelude) throw RuntimeException("$name がクラスパスに見つかりません")
-                resolve(path) // ファイルが見つからないエラーにする
-                return
-            }
+        val name = CakeLibrary.find(path)
+        if (name != null) {
+            val key = CakeLibrary.key(name)
             if (!markLibraryLoaded(key)) { // 読み込み済み
-                stream.close()
                 // 見えない場所（IO の中など）で読み込んであれば、宣言した名前をここにも置く
                 val from = libraryScopes[key]
                 if (from != null && generateSequence(scope) { it.parent }.none { it === from })
@@ -521,21 +510,20 @@ class CakeRuntime(
             }
             libraryScopes[key] = scope
             try {
-                stream.use { exec(it, name) }
+                CakeLibrary.open(name)!!.use { exec(it, key) }
             } catch (e: Throwable) {
                 loaded.remove(key)
                 throw e
             }
             return
         }
+        val file = resolve(path)
         if (file.canonicalPath in loaded) return // 読み込み済み（循環 use もここで止まる）
         runFile(file)
     }
 
     /** 同梱のライブラリ（key は "<PRELUDE name.cake>"）を読み込み済みにする。すでにそうなら false */
     fun markLibraryLoaded(key: String): Boolean = loaded.add(key)
-
-    private fun resolveOrNull(path: String): File? = try { resolve(path) } catch (_: RuntimeException) { null }
 
     /**
      * accept .cake or .ckb

@@ -21,16 +21,8 @@ namespace Swing {
 
     // ---------- 動作 ----------
 
-    // Cake の関数を、Java の Runnable、ActionListener などとして渡すためのもの
-    let Task: [f@Function] {
-        @java.lang.Runnable { impl let run: { self | unit ~ $f; unit } }
-        @ActionListener { impl let actionPerformed: { e, self | e ~ $f; unit } }
-        @javax.swing.event.ListSelectionListener { impl let valueChanged: { e, self | e ~ $f; unit } }
-        @java.beans.PropertyChangeListener { impl let propertyChange: { e, self | e ~ $f; unit } }
-    }
-
     // 画面のスレッドで、あとから実行する（どのスレッドからでも呼べる）
-    let later: { f | (f ~ Task) ~ EventQueue.invokeLater }
+    let later: { f@Function | f ~ EventQueue.invokeLater }
 
     // 部品の見た目を OS に合わせる（部品を作る前に呼ぶ）
     let nativeLook: { u | (unit ~ UIManager.getSystemLookAndFeelClassName) ~ UIManager.setLookAndFeel<String> }
@@ -42,7 +34,7 @@ namespace Swing {
     // 押すと f を呼ぶボタン。押しても、入力中の場所は変わらない
     let button: { text, f |
         let b: (text ~ str) ~ JButton
-        (f ~ Task) ~ b$addActionListener
+        f ~ b$addActionListener
         false ~ b$setFocusable
         b
     }
@@ -95,7 +87,7 @@ namespace Swing {
 
     // 部品 c（とその中）に入力の焦点があるとき、キー（"ctrl S" など）で f を呼ぶ
     let bindKey: { key@String, f, c@JComponent |
-        (f ~ Task, key ~ KeyStroke.getKeyStroke, JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) ~ c$registerKeyboardAction
+        (f, key ~ KeyStroke.getKeyStroke, JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT) ~ c$registerKeyboardAction
         unit
     }
 
@@ -362,9 +354,9 @@ namespace Swing {
         impl let mousePressed: { e, self | e ~ $f; unit }
     }
     let carousel: { theme@Theme |
-        let timer: (15, { e | unit } ~ Task) ~ Timer
+        let timer: (15, { e | unit }) ~ Timer
         let c: (unit ~ Builder, ((0.0, 0, 0 ~ toLong) ~ Motion) ~ AtomicReference<_>, timer, theme) ~ Carousel
-        ({ e | c$tick } ~ Task) ~ timer$addActionListener
+        { e | c$tick } ~ timer$addActionListener
         ({ e@MouseEvent | (e$getX, e$getY) ~ c$press } ~ Pressed) ~ c$addMouseListener
         theme$surface ~ c$setBackground
         c
@@ -657,7 +649,7 @@ namespace Swing {
         ({ e |
             false ~ b$getModel$setRollover          // 窓が動いて、マウスが離れたことに気づけないため
             w ~ action$act
-        } ~ Task) ~ b$addActionListener
+        }) ~ b$addActionListener
         b
     }
 
@@ -681,7 +673,7 @@ namespace Swing {
     let titleBar@AppWindow -> JPanel: { w |
         let name: (w$getTitle, SwingConstants.CENTER) ~ JLabel<String, Int>
         let bar: (w, name, w ~ WindowIcon, #(WindowAction.Minimize, WindowAction.Maximize, WindowAction.Close)) ~ captionBar
-        ("title", { e | w$getTitle ~ name$setText } ~ Task) ~ w$addPropertyChangeListener
+        ("title", { e | w$getTitle ~ name$setText }) ~ w$addPropertyChangeListener
         // 選ばれていない窓は、控えめな色にする
         ({ on@Bool |
             (on ~ if { w$theme$ink } { w$theme$muted }) ~ name$setForeground
@@ -778,7 +770,7 @@ namespace Swing {
         (primary ~ if { theme$bar } { theme$ink }) ~ b$setForeground
         (96, 30) ~ Dimension ~ b$setPreferredSize
         (Cursor.HAND_CURSOR ~ Cursor.getPredefinedCursor) ~ b$setCursor
-        (f ~ Task) ~ b$addActionListener
+        f ~ b$addActionListener
         b
     }
 
@@ -969,7 +961,7 @@ namespace Swing {
                 (s, java.io.File) ~ is ~ if {
                     s$isDirectory ~ if { save ~ if { unit } { "" ~ name$setText } } { s$getName ~ name$setText }
                 }
-            } ~ Task) ~ list$addListSelectionListener
+            }) ~ list$addListSelectionListener
             (list, { m@Mouse | m ~ match {
                 Press[e] => { e$getClickCount = 2 ~ if { unit ~ enter }; unit }
                 _ => unit

@@ -162,7 +162,55 @@ words ~ outln
 // => [a, bb, ccc]
 ```
 
-Java のラムダと違い、**Cake の関数を Java の関数型 interface（`Runnable`、`Comparator` など）の場所へ直接渡すことはできません。** 上のように、interface を実装した型を作って渡します。
+### 関数を渡す
+
+`Runnable` や `Comparator` のように、実装するメソッドが 1 つだけの interface（関数型 interface）を受け取る引数には、Java のラムダと同じように、関数をそのまま渡せます。
+
+```java
+import java.util.*;
+
+void main() throws Exception {
+    var words = new ArrayList<>(List.of("ccc", "a", "bb"));
+    words.sort((a, b) -> a.length() - b.length());
+    System.out.println(words);   // => [a, bb, ccc]
+
+    var t = new Thread(() -> System.out.println("別のスレッド"));   // => 別のスレッド
+    t.start();
+    t.join();
+}
+```
+
+```cake
+use java.util.ArrayList
+
+let words: unit ~ ArrayList<>
+#("ccc", "a", "bb") ~ for { w | w ~ words$add }
+{ a@String, b@String | a$length - b$length } ~ words$sort
+words ~ outln
+// => [a, bb, ccc]
+
+let t: { "別のスレッド" ~ outln } ~ java.lang.Thread
+t$start
+t$join
+// => 別のスレッド
+```
+
+引数でないところでは、`~ 型` でその interface の値にします。
+
+```cake
+use java.util.Comparator
+
+let byLength: { a@String, b@String | a$length - b$length } ~ Comparator
+("aaa", "b") ~ byLength$compare ~ outln
+// => 2
+("aaa", "b") ~ byLength$reversed$compare ~ outln
+// => -2
+```
+
+- Java が渡す値の型は分からないことが多いので、`a@String` のように書くと、中身も型検査されます。
+- 引数の数と戻り値の型が合わなければ、型エラーになります。
+- `submit` のように `Runnable` と `Callable` のどちらも受け取れるときは、値を返すほう（`Callable`）になります。それでも決まらなければエラーになるので、`{ … } ~ 型` の形で渡してください。
+- `null` は `unit` として渡され、関数が返した `unit` は `null` になります。
 
 ## 演算子
 
@@ -207,12 +255,54 @@ v / 2 ~ outln
 | `@Scale` | `scale@Double -> Self -> Self` | 数との `a * 2`、`2 * a`、`a / 2` |
 | `@Eq` | `eq@Self -> Self -> Bool` | `a = b`、`a != b` |
 | `@Hash` | `hash@Self -> Int` | `HashMap` のキー、`$distinct` など |
+| `@Ord` | `compare@Self -> Self -> Int` | `a < b`、`a >= b` など、`$sort`、`$min`、`$max` |
 | `@At<K, V>` | `at@K -> Self -> V` | `a#key` |
 | `@Show` | `show@Self -> String` | `~ outln` や、文字列との `+` での表示 |
 
 - `a - b` は `b ~ a$sub` として呼ばれます。引数の並びは、右側（`o`）が先、`self` が後です。
 - これらの trait は、`@Add` などと書くだけで自動で読み込まれます。
-- 新しい記号の演算子は作れません。`<` などの大小の比較も、自分の型には付けられません。
+- 新しい記号の演算子は作れません。
+
+### 大小の比較
+
+`@Ord` の `compare` は、Java の `compareTo` と同じ決まりです。`self` のほうが小さければ負の数、同じなら 0、大きければ正の数を返します。
+
+```java
+import java.util.*;
+
+record Version(int major, int minor) implements Comparable<Version> {
+    public int compareTo(Version o) {
+        return major == o.major ? minor - o.minor : major - o.major;
+    }
+}
+
+void main() {
+    var a = new Version(1, 2);
+    var b = new Version(1, 10);
+    System.out.println(a.compareTo(b) < 0);            // => true
+    System.out.println(Collections.max(List.of(a, b))); // => Version[major=1, minor=10]
+}
+```
+
+```cake
+let Version: [major@Int, minor@Int] {
+    @Ord { impl let compare: { o, self |
+        $major = o$major ~ if { $minor - o$minor } { $major - o$major }
+    } }
+}
+
+let a: (1, 2) ~ Version
+let b: (1, 10) ~ Version
+a < b ~ outln
+// => true
+#(b, a)$sort$map { v | v$minor } ~ outln
+// => [2, 10]
+#(a, b)$max$get$minor ~ outln
+// => 10
+```
+
+- `@Ord` を付けた型は Java の `Comparable` にもなるので、`TreeMap` のキーなどに使えます。
+- `=` は変わりません。`compare` が 0 になる値を等しいことにするなら、`@Eq` も書きます。
 
 ### Eq、Hash、AutoHash
 

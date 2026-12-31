@@ -54,7 +54,7 @@ let Json: enum {
     // key の値。なければ（オブジェクトでなくても）Json.Null
     let at@String -> Self -> Self: { key, self | self ~ match { Obj[fs] => (key ~ fs$get) ? Json.Null; _ => Json.Null } }
     // i 番目（0 から）。なければ Json.Null
-    let index@Int -> Self -> Self: { i, self | self ~ match { Arr[xs] => i >= 0 && i < xs$size ~ if { xs#i } { Json.Null }; _ => Json.Null } }
+    let index@Int -> Self -> Self: { i, self | self ~ match { Arr[xs] | i >= 0 && i < xs$size => xs#i; _ => Json.Null } }
     // "a.b.0" のような道をたどる
     let path@String -> Self -> Self: { p, self |
         var now@Json: self
@@ -68,7 +68,7 @@ let Json: enum {
     }
     // 種類が違えば null
     let str@Self -> String?: { self | self ~ match { Str[s] => s; _ => Maybe.Null } }
-    let int@Self -> Int?: { self | self ~ match { Num[n] => (n$doubleValue = n$intValue) ~ if { n$intValue }; _ => Maybe.Null } }
+    let int@Self -> Int?: { self | self ~ match { Num[n] | n$doubleValue = n$intValue => n$intValue; _ => Maybe.Null } }
     let double@Self -> Double?: { self | self ~ match { Num[n] => n$doubleValue; _ => Maybe.Null } }
     let bool@Self -> java.lang.Boolean?: { self | self ~ match { Bool[b] => b; _ => Maybe.Null } }
     let items@Self -> Seq<Json>: { self | self ~ match { Arr[xs] => xs; _ => #() } }

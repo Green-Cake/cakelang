@@ -5,6 +5,7 @@ const EXAMPLES = [
   ['functions', '関数と呼び出し'],
   ['records', 'レコード'],
   ['enum', 'enum と match'],
+  ['patterns', 'いろいろなパターン'],
   ['maybe', 'T?（ないかもしれない値）'],
   ['result', 'Result（失敗を受け止める）'],
   ['seq', '列（Seq）'],

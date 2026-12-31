@@ -101,6 +101,10 @@ public class Main {
         Stock st = new Stock(counts, Set.of("new"));
         System.out.println(st.counts().get("tea") + " " + st.tags() + " " + st);
         try { st.counts().put("x", 1); } catch (UnsupportedOperationException e) { System.out.println("変更できない"); }
+        // @Ord は Comparable<Rank>
+        List<Rank> ranks = new ArrayList<>(List.of(new Rank(3), new Rank(1), new Rank(2)));
+        Collections.sort(ranks);
+        System.out.println(ranks + " " + Collections.max(ranks) + " " + (new Rank(1).compareTo(new Rank(2)) < 0));
         try { Shop.checkStock(-1); } catch (Exception e) { System.out.println(e.getMessage()); }
     }
 }

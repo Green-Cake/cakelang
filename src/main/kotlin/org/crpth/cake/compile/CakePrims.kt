@@ -110,7 +110,7 @@ internal fun CodeBuilder.toJavaParam(t: Class<*>, node: (CodeBuilder) -> Unit) {
         k == ST.FLOAT -> { node(this); invokestatic(CD_RT_, "floatArg", MethodTypeDesc.of(k.desc, CD_Object, CD_Object)) } // Double も受け取る
         k != null -> { node(this); unboxChecked(k) }
         t == Any::class.java -> {}
-        org.crpth.cake.type.isNumeric(t) -> {
+        org.crpth.cake.type.isNumeric(t) || org.crpth.cake.JavaFunctions.method(t) != null -> {
             loadConstant(ClassDesc.of(t.name))
             node(this)
             invokestatic(CD_RT_, "boxedArg", MethodTypeDesc.of(CD_Object, CD_Object, ConstantDescs.CD_Class, CD_Object))

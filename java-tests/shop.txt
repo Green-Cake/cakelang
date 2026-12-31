@@ -34,4 +34,5 @@ Cake に null は渡せません（ないことを表すときは Optional.empty
 {tea=3, ほか=1} c true
 3 [new] Stock(counts=[tea: 3], tags={new})
 変更できない
+[Rank(n=1), Rank(n=2), Rank(n=3)] Rank(n=3) true
 CAKE RUNTIME PANIC! msg: 在庫がありません

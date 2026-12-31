@@ -218,10 +218,8 @@ object JavaInherit {
     /** 親の Java のコンストラクタを、引数から選ぶ（JavaConstructors と同じ規則）。戻り値の引数は変換済み */
     fun pickConstructor(c: Class<*>, args: List<Any>): Pair<Constructor<*>, List<Any?>> {
         val ks = constructors(c).filter { it.parameterCount == args.size }
-        fun specific(a: Constructor<*>, b: Constructor<*>) = JavaArgs.moreSpecific(a.parameterTypes, b.parameterTypes)
         for (level in JavaArgs.levels) {
-            ks.filter { k -> args.indices.all { JavaArgs.accepts(k.parameterTypes[it], args[it].javaClass, level) } }
-                .reduceOrNull { a, b -> if (specific(b, a) && !specific(a, b)) b else a }
+            JavaArgs.best(ks.filter { k -> args.indices.all { JavaArgs.accepts(k.parameterTypes[it], args[it].javaClass, level) } }, args)
                 ?.let { k -> return k to args.indices.map { org.crpth.cake.type.toJavaArg(args[it], k.parameterTypes[it]) } }
         }
         throw RuntimeException("${c.simpleName} に合うコンストラクタがありません（引数: ${args.joinToString(", ") { CakeRuntime.typeOf(it).label }}）")

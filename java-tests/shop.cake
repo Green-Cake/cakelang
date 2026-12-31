@@ -93,3 +93,5 @@ let addAll@Dict<String, Int> -> Dict<String, Int>: { d | d + #("ほか": d$size)
 let lengths@Seq<String> -> Dict<Int, Seq<String>>: { xs | xs$groupBy { x | x$length } }
 let uniq@Seq<Int> -> Set<Int>: { xs | xs ~ Set.of }
 let checkStock@Int -> Result<Unit>: { n | n < 0 ~ if { "在庫がありません" ~ panic }; unit }
+// @Ord を実装した型は、java.lang.Comparable になる
+let Rank: [n@Int] { @Ord { impl let compare: { o, self | $n - o$n } } }

@@ -175,6 +175,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             if (n != null && n != '\n' && n != ';' && n != closing)
                 fail("予期しない文字 '$n'")
         }
+        ordered(list)?.let { list += it }
         return NodeBlock(list)
     }
 
@@ -274,12 +275,12 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     /** let / var の後: 名前<型引数>@型: 値。trait の直下では「: 値」を省ける（実装する型が書くメンバー）*/
     private fun letDecl(mutable: Boolean): INode {
         val start = pos
-        val matrix = src.startsWith("[|", pos) // let [| a, b; c, d |]: m
+        val matrix = src.startsWith("[|", pos) || src.startsWith("#(", pos) // let [| a, b; c, d |]: m、let #(a, _rest): xs
         val name = if (matrix) Matrices.TYPE else identifier() ?: fail("変数名が必要です")
         if (matrix || (name[0].isUpperCase() && (peek() == '.' || peek() == '['))) {
             // let Maybe.Value[value]: v … パターンで受け取る（合わなければエラー）
             pos = start
-            val p = pattern()
+            val p = wholePattern()
             skipWs()
             if (peek() != ':') fail("':' が必要です")
             pos++
@@ -421,18 +422,27 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         pos++
         val saved = depth
         depth = 0
-        val arms = ArrayList<Pair<Pattern, INode>>()
+        val arms = ArrayList<MatchArm>()
         while (true) {
             skipSeparators()
             if (peek() == '}') break
-            val p = pattern()
+            val p = wholePattern()
             skipWs()
-            if (!src.startsWith("=>", pos)) fail("'=>' が必要です")
-            pos += 2
-            skipAllWs()
+            var guard: INode? = null
             locals += p.names().toMutableSet() // 受け取った名前は、フィールド名を隠す
-            val body = try { armBlock() ?: expr() } finally { locals.removeAt(locals.size - 1) }
-            arms += p to body
+            val body = try {
+                if (peek() == '|') { // パターン | 条件 => 式
+                    pos++
+                    skipAllWs()
+                    guard = expr()
+                    skipWs()
+                }
+                if (!src.startsWith("=>", pos)) fail("'=>' が必要です")
+                pos += 2
+                skipAllWs()
+                armBlock() ?: expr()
+            } finally { locals.removeAt(locals.size - 1) }
+            arms += MatchArm(p, body, guard)
             skipWs()
             val n = peek()
             if (n != null && n != '\n' && n != ';' && n != '}') fail("予期しない文字 '$n'")
@@ -501,14 +511,26 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
      *   名前（小文字で始まる）         … 何にでも合い、その名前で受け取る
      *   数 / "文字列" / true / false / unit
      *   Maybe.Value[p, …] / Value[p, …] / Null … enum のバリアント（[...] を省くとフィールドは見ない）
+     *   Person[p, …] / Person[age: p]   … レコード（名前を付ければ、書いたフィールドだけを見る。バリアントでも同じ）
+     *   #(p, p) / #(p, _rest, p)       … Seq（_名前 は残りの要素。1 つだけ書ける）
+     *   #("key": p, …)                 … Dict（書いたキーだけを見る）
      *   [| p, p; p, p |]               … 行列の要素（行は ; で区切る）
      *   [| p x p |]                    … 行列の行数と列数
      *                                    行列の中で同じ名前を2回書くと、値が等しいときだけ合う（[| n x n |] は正方行列）
      */
+    private fun wholePattern(): Pattern {
+        val at = pos
+        val p = pattern()
+        val names = p.names()
+        names.firstOrNull { n -> names.count { it == n } > 1 }?.let { pos = at; fail("パターンの中で名前が重複しています: $it") }
+        return p
+    }
+
     private fun pattern(): Pattern {
         skipWs()
         val c = peek() ?: fail("パターンが必要です")
         if (src.startsWith("[|", pos)) return matrixPattern()
+        if (src.startsWith("#(", pos)) return seqPattern()
         if (c == '"') return Pattern.Lit(string())
         if (c.isDigit() || (c == '-' && src.getOrNull(pos + 1)?.isDigit() == true)) {
             val neg = c == '-'
@@ -533,12 +555,13 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             pos++
             path += identifier()!!
         }
-        var prefix: INode? = null
-        if (path.size > 1) {
-            var node: INode = NodeVar.of(path[0], null).also { it.pos = locate(at) }
-            for (seg in path.subList(1, path.size - 1)) node = NodeMember(node, seg).also { it.pos = locate(at) }
-            prefix = node
+        fun ref(names: List<String>): INode {
+            var node: INode = NodeVar.of(names[0], null).also { it.pos = locate(at) }
+            for (seg in names.drop(1)) node = NodeMember(node, seg).also { it.pos = locate(at) }
+            return node
         }
+        val prefix = if (path.size > 1) ref(path.dropLast(1)) else null
+        var fields: ArrayList<String>? = null
         var subs: List<Pattern>? = null
         if (peek() == '[') {
             pos++
@@ -546,9 +569,15 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             skipAllWs()
             if (peek() != ']') {
                 while (true) {
+                    val name = fieldName()
+                    if (list.isNotEmpty() && (name == null) != (fields == null)) fail("[ ] の中で、順番に並べる形と 名前: パターン を混ぜることはできません")
+                    if (name != null) {
+                        if (fields?.contains(name) == true) fail("フィールドが重複しています: $name")
+                        fields = (fields ?: ArrayList()).also { it += name }
+                    }
                     list += pattern()
                     skipAllWs()
-                    if (peek() == ',') { pos++; continue }
+                    if (peek() == ',') { pos++; skipAllWs(); continue }
                     break
                 }
             }
@@ -556,7 +585,59 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             pos++
             subs = list
         }
-        return Pattern.Variant(prefix, path.last(), subs)
+        return Pattern.Variant(prefix, path.last(), subs, fields, ref(path))
+    }
+
+    /** 名前: … なら、名前と ':' を読む。そうでなければ読み進めずに null */
+    private fun fieldName(): String? {
+        val start = pos
+        val name = identifier()
+        skipWs()
+        if (name != null && peek() == ':') { pos++; skipAllWs(); return name }
+        pos = start
+        return null
+    }
+
+    /** #(p, _rest, p) か #("key": p, …) */
+    private fun seqPattern(): Pattern {
+        val at = pos
+        pos += 2
+        val items = ArrayList<Pattern>()
+        val values = ArrayList<Pattern>()
+        var rest = -1
+        var restName: String? = null
+        skipAllWs()
+        while (peek() != ')') {
+            val start = pos
+            val word = identifier()
+            if (word != null && word.length > 1 && word[0] == '_') {
+                if (rest >= 0) { pos = start; fail("残りの要素を受け取る名前（_rest など）は、1 つだけ書けます") }
+                rest = items.size
+                restName = word.drop(1)
+            } else {
+                pos = start
+                items += pattern()
+            }
+            skipAllWs()
+            if (peek() == ':') {
+                val key = items.lastOrNull()
+                if (rest >= 0 || values.size != items.size - 1) fail("#( ) の中で、値だけのものと、キー: 値 を混ぜることはできません")
+                if (key !is Pattern.Lit) { pos = start; fail("Dict のパターンのキーには、数、文字列、true、false だけを書けます") }
+                if (items.dropLast(1).any { (it as Pattern.Lit).value == key.value }) { pos = start; fail("キーが重複しています: $key") }
+                pos++
+                skipAllWs()
+                values += pattern()
+                skipAllWs()
+            } else if (values.isNotEmpty()) fail("':' とパターンが必要です（#(キー: パターン, …) の途中です）")
+            if (peek() != ',') break
+            pos++
+            skipAllWs()
+        }
+        if (peek() != ')') fail("')' が必要です")
+        pos++
+        if (values.isEmpty()) return Pattern.Seq(items, rest, restName)
+        usesDict("Dict")
+        return Pattern.Dict(NodeVar.of("Dict", null).also { it.pos = locate(at) }, items.map { (it as Pattern.Lit).value }, values)
     }
 
     /** [| の後の p x p。大きさのパターンでなければ、読み進めずに null */
@@ -647,7 +728,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val abstracts = body.children.filterIsInstance<NodeAbstractMember>().map { it.name to it.type }
         val defaults = body.children.filter { it !is NodeAbstractMember }
         defaults.firstOrNull { it !is NodeVarDecl }?.let { fail("trait の中には let だけを書けます") }
-        return NodeTrait(abstracts, NodeBlock(defaults)).also { it.operators = name.contains("${Operators.FILE}.cake"); it.box = name.contains("${Boxes.FILE}.cake") }
+        return NodeTrait(abstracts, NodeBlock(defaults)).also { it.operators = isLibrary(Operators.FILE); it.box = isLibrary(Boxes.FILE) }
     }
 
     /** @ や impl<…> の trait: 名前 ('.' 名前)* と、その型引数（Box<Int> の Int。実行時には使わない）*/
@@ -664,7 +745,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     }
 
     /** 読んでいるのが、同梱の file.cake か */
-    private fun isLibrary(file: String) = this.name.removePrefix("<PRELUDE ").removeSuffix(">") == "$file.cake"
+    private fun isLibrary(file: String) = this.name == CakeLibrary.key("$file.cake")
 
     private fun usesDict(name: String) {
         if (name in DICT_NAMES && !isLibrary(DICT_FILE) && blocks.none { name in it.names.declared || name in it.used }) usesDict = true
@@ -691,6 +772,19 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         inImpl = true
         val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
         return NodeImpl(trait, body, args)
+    }
+
+    /** 本体に @Ord があれば、Java の Comparable の実装（自分で書いていれば足さない）*/
+    private fun ordered(list: List<INode>): INode? {
+        val impls = list.filterIsInstance<NodeImpl>()
+        val ord = impls.firstOrNull { (it.trait as? NodeVar)?.name == Operators.ORD } ?: return null
+        if (blocks.any { Operators.ORD in it.names.declared || Operators.ORD in it.used }) return null // 自分で定義した Ord
+        if (impls.any { (it.trait as? NodeClassRef)?.className == Operators.COMPARABLE }) return null
+        val sub = CakeParser(Operators.COMPARABLE_BODY)
+        sub.fixedPos = ord.pos
+        sub.inImpl = true
+        return NodeImpl(NodeClassRef(Operators.COMPARABLE, null).also { it.pos = ord.pos }, sub.statements(null).also { it.pos = ord.pos },
+            listOf(TypeExpr.Name(listOf("Self"), emptyList(), false, ord.pos))).also { it.pos = ord.pos }
     }
 
     /** @AutoHash（後の { } は省ける）: すべてのフィールドから計算する Hash の実装にする */
@@ -821,6 +915,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
             src.startsWith("!=", pos) -> "!="
             src.startsWith("<=", pos) -> "<="
             src.startsWith(">=", pos) -> ">="
+            src.startsWith("=>", pos) -> return left // match の枝の条件の終わり
             peek() == '=' -> "="
             peek() == '<' -> "<"
             peek() == '>' -> ">"

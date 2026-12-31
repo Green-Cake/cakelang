@@ -19,16 +19,19 @@ picked ~ for { i | i$name + ": " + (10 ~ i$discounted) ~ outln }
 
 `// =>` の行は、その例を実行したときの出力です。
 
+すべての文法を Java と比べながら説明した[文法ガイド](#文法ガイド)があります。
+
 ## 目次
 
 - [設計の考え方](#設計の考え方)
 - [動かしてみる](#動かしてみる)
+- [5 分で見る Cake](#5-分で見る-cake)
 - [Java との違い（早見表）](#java-との違い早見表)
-- [Java と比べながら見る Cake](#java-と比べながら見る-cake)
-- [Java と一緒に使う](#java-と一緒に使う)
+- [文法ガイド](#文法ガイド)
 - [標準ライブラリ](#標準ライブラリ)
 - [今の制限](#今の制限)
 - [開発](#開発)
+- [ライセンス](#ライセンス)
 
 ## 設計の考え方
 
@@ -74,6 +77,137 @@ sh gradlew -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
 | `itr ファイル` | 型検査をせずに、インタプリタで実行する |
 | `jar ファイル 出力.jar [パッケージ]` | 単独で動く jar に書き出す。Java のライブラリとしても使える |
 
+## 5 分で見る Cake
+
+Java を知っている人向けの、短い案内です。くわしい説明は[文法ガイド](#文法ガイド)にあります。
+
+### 呼び出しは左から右へ
+
+```java
+static int twice(int n) { return n * 2; }
+static int inc(int n) { return n + 1; }
+
+void main() {
+    System.out.println(inc(twice(5)));   // => 11
+}
+```
+
+```cake
+let twice@Int -> Int: { n | n * 2 }
+let inc@Int -> Int: { n | n + 1 }
+
+5 ~ twice ~ inc ~ outln
+// => 11
+```
+
+`:` は「名前と値を結ぶ」、`@` は「型を付ける」、`{ 引数 | 本体 }` は関数です。
+
+### if も for も関数
+
+```cake
+let sign@Int -> String: { n | n < 0 ~ if { "負" } { "0 以上" } }
+-5 ~ sign ~ outln
+// => 負
+
+1..3 ~ for { i | i * 10 ~ out; " " ~ out }
+unit ~ outln
+// => 10 20 30 
+```
+
+### レコード
+
+```java
+record Rect(double w, double h) {
+    double area() { return w * h; }
+    Rect withW(double w) { return new Rect(w, h); }
+}
+
+void main() {
+    var r = new Rect(2, 3);
+    System.out.println(r.area());       // => 6.0
+    System.out.println(r.withW(5));     // => Rect[w=5.0, h=3.0]
+}
+```
+
+```cake
+let Rect: [w@Double, h@Double] {
+    let area: { self | $w * $h }
+}
+
+let r: (2.0, 3.0) ~ Rect
+r$area ~ outln
+// => 6.0
+r ~ [w: 5.0] ~ outln          // 一部を変えたコピー
+// => Rect(w=5.0, h=3.0)
+```
+
+### null の代わりに T?
+
+```cake
+let half@Int -> Int?: { n | n % 2 = 0 ~ if { n / 2 } }
+
+(8 ~ half ? -1) ~ outln       // 値がなければ -1
+// => 4
+(5 ~ half ? -1) ~ outln
+// => -1
+```
+
+取り出さずに使うと、実行する前に型エラーになります。
+
+### enum とパターンマッチ
+
+```java
+sealed interface Shape {
+    record Circle(double r) implements Shape {}
+    record Rect(double w, double h) implements Shape {}
+}
+
+static double area(Shape s) {
+    return switch (s) {
+        case Shape.Circle(var r) -> 3.0 * r * r;
+        case Shape.Rect(var w, var h) -> w * h;
+    };
+}
+
+void main() {
+    System.out.println(area(new Shape.Circle(2)));   // => 12.0
+}
+```
+
+```cake
+let Shape: enum {
+    Circle[r@Double]
+    Rect[w@Double, h@Double]
+}
+
+let area@Shape -> Double: match {
+    Circle[r] => 3.0 * r * r
+    Rect[w, h] => w * h
+}
+2.0 ~ Shape.Circle ~ area ~ outln
+// => 12.0
+```
+
+### trait と演算子
+
+```cake
+let Named: trait {
+    let name@Self -> String
+    let hello: { self | "こんにちは、" + self$name }   // 既定の実装
+}
+
+let Vec: [x@Int, y@Int] {
+    @Named { impl let name: { self | "ベクトル" } }
+    @Add { impl let add: { o, self | ($x + o$x, $y + o$y) ~ Self } }
+}
+
+let v: (1, 2) ~ Vec
+v + v ~ outln
+// => Vec(x=2, y=4)
+v$hello ~ outln
+// => こんにちは、ベクトル
+```
+
 ## Java との違い（早見表）
 
 | | Java | Cake |
@@ -100,498 +234,23 @@ sh gradlew -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
 | 検査例外 | ある | ない |
 | 文の終わり | `;` | 改行 |
 
-## Java と比べながら見る Cake
+## 文法ガイド
 
-### 1. 呼び出しは左から右へ
+Cake のすべての文法を、同じことをする Java のコードと並べて説明しています。上から順に読めますが、必要な章だけを読んでもかまいません。
 
-Java では、処理を重ねるほど内側から外側へ読むことになります。
-
-```java
-static int twice(int n) { return n * 2; }
-static int inc(int n) { return n + 1; }
-
-void main() {
-    System.out.println(inc(twice(5)));   // 11
-}
-```
-
-Cake では、書いた順に進みます。
-
-```cake
-let twice@Int -> Int: { n | n * 2 }
-let inc@Int -> Int: { n | n + 1 }
-
-5 ~ twice ~ inc ~ outln
-// => 11
-
-// & は関数の合成
-let both: twice & inc
-5 ~ both ~ outln
-// => 11
-```
-
-`~` は `+` や比較より弱いので、`1 + 2 ~ outln` は `3` を出力します。
-
-### 2. `:` は「名前と値を結ぶ」、`=` は「等しい」
-
-代入にも宣言にも `:` を使い、`=` は等しいかどうかだけを表します。`==` はありません。
-
-```cake
-let limit: 10          // 変えられない
-var count@Int: 0       // 変えられる。型は @ で書く
-count: count + 10      // 代入
-count = limit ~ outln  // 比較
-// => true
-
-// 文字列やレコードも、中身を比べる
-let P: [x@Int, y@Int]
-((1, 2) ~ P) = ((1, 2) ~ P) ~ outln
-// => true
-```
-
-### 3. 引数を途中まで渡せる
-
-関数はすべてカリー化されています。Java なら `Function<Integer, Function<Integer, Integer>>` を手で組み立てるところです。
-
-```cake
-let add: { a, b | a + b }
-
-(1, 2) ~ add ~ outln
-// => 3
-
-let addTen: 10 ~ add      // 1 つだけ渡すと、残りを待つ関数になる
-5 ~ addTen ~ outln
-// => 15
-addTen ~ #(1, 2, 3)$map ~ outln
-// => [11, 12, 13]
-```
-
-引数が 1 つなら、名前を省いて `it` と書けます。
-
-```cake
-let square@Int -> Int: { it * it }
-7 ~ square ~ outln
-// => 49
-```
-
-### 4. `if` も `for` も関数
-
-`if` は、真偽値とブロックを受け取る関数です。式なので、そのまま値になります。
-
-```cake
-let sign@Int -> String: { n |
-    n < 0 ~ if { "負" } { "0 以上" }
-}
--5 ~ sign ~ outln
-// => 負
-
-1..3 ~ for { i | i * 10 ~ outln }
-// => 10
-// => 20
-// => 30
-```
-
-ブロックは関数なので、制御構文のように見えるものを自分で作れます。
-
-```cake
-// 条件は最後の引数。ブロックを先に渡した unless { … } が、条件を待つ関数になる
-let unless: { body@(Unit -> Unit), cond@Bool | cond ~ if { unit } { unit ~ body } }
-
-false ~ unless { "実行された" ~ outln }
-// => 実行された
-```
-
-### 5. レコードとメソッド
-
-Java の `record` に近いものです。メソッドは型の本体に書き、`self` を最後の引数として受け取ります。`$w` は `self$w` を縮めた書き方です。
-
-```java
-record Rect(double w, double h) {
-    double area() { return w * h; }
-    Rect withW(double w) { return new Rect(w, h); }   // 項目ごとに書く
-}
-```
-
-```cake
-let Rect: [w@Double, h@Double] {
-    let area: { self | $w * $h }
-    let scaled: { k, self | ($w * k, $h * k) ~ Self }
-}
-
-let r: (2.0, 3.0) ~ Rect
-r$area ~ outln
-// => 6.0
-2.0 ~ r$scaled ~ outln
-// => Rect(w=4.0, h=6.0)
-
-r ~ [w: 5.0] ~ outln      // 一部を変えたコピー。元の r は変わらない
-// => Rect(w=5.0, h=3.0)
-
-let (w, h): r             // 分解
-w + h ~ outln
-// => 5.0
-```
-
-`self` が普通の引数なので、メソッドは `型.名前` でただの関数としても使えます。
-
-```cake
-let Rect: [w@Double, h@Double] { let area: { self | $w * $h } }
-let rects: #((1.0, 2.0) ~ Rect, (3.0, 4.0) ~ Rect)
-Rect.area ~ rects$map ~ outln
-// => [2.0, 12.0]
-```
-
-### 6. null の代わりに `T?`
-
-`T?` は `Maybe<T>` の略で、`Value[…]` か `Null` のどちらかです。Java の `Optional` と違い、標準ライブラリの全体で使われていて、専用の演算子があります。
-
-```java
-Optional<Integer> half(int n) {
-    return n % 2 == 0 ? Optional.of(n / 2) : Optional.empty();
-}
-
-void main() {
-    System.out.println(half(5).orElse(-1));   // -1
-}
-```
-
-```cake
-let half@Int -> Int?: { n | n % 2 = 0 ~ if { n / 2 } }   // else がなければ Maybe.Null
-
-(8 ~ half ? -1) ~ outln        // ? は、値がないときに右の値を使う
-// => 4
-(5 ~ half ? -1) ~ outln
-// => -1
-
-// 失敗しうる変換や検索も、例外ではなく T? を返す
-("12" ~ tryInt ? 0) ~ outln
-// => 12
-("abc" ~ tryInt ? 0) ~ outln
-// => 0
-(#(3, 1, 2)$max ? 0) ~ outln
-// => 3
-```
-
-中身を取り出さずに使うと、実行する前に型エラーになります。
-
-```cake-error
-let xs: #(3, 1, 2)
-xs$max + 1 ~ outln        // xs$max は Int? なので、足せない
-```
-
-### 7. enum とパターンマッチ
-
-Java の `sealed interface` と `record` の組を、1 つの宣言で書けます。
-
-```java
-sealed interface Shape {
-    record Circle(double r) implements Shape {}
-    record Rect(double w, double h) implements Shape {}
-    record Dot() implements Shape {}
-}
-
-static double area(Shape s) {
-    return switch (s) {
-        case Shape.Circle(var r) -> 3.14 * r * r;
-        case Shape.Rect(var w, var h) -> w * h;
-        case Shape.Dot() -> 0.0;
-    };
-}
-```
-
-```cake
-let Shape: enum {
-    Circle[r@Double]
-    Rect[w@Double, h@Double]
-    Dot
-}
-
-// match は、値を受け取る関数になる
-let area@Shape -> Double: match {
-    Circle[r] => 3.14 * r * r
-    Rect[w, h] => w * h
-    Dot => 0.0
-}
-
-let shapes: #(1.0 ~ Shape.Circle, (2.0, 3.0) ~ Shape.Rect, Shape.Dot)
-area ~ shapes$map ~ outln
-// => [3.14, 6.0, 0.0]
-```
-
-型引数も持てます。型の変数には `!` を付けます。
-
-```cake
-let Tree<T!>: enum { Leaf; Node[left@Tree<T!>, value@T!, right@Tree<T!>] }
-
-let nodes@Tree<T!> -> Int: match {
-    Leaf => 0
-    Node[l, _, r] => (l ~ nodes) + 1 + (r ~ nodes)
-}
-
-let leaf: (Tree.Leaf, "a", Tree.Leaf) ~ Tree.Node
-(leaf, "b", Tree.Leaf) ~ Tree.Node ~ nodes ~ outln
-// => 2
-```
-
-本体には、すべてのバリアントに共通のメンバーと、trait や Java の interface の実装も書けます。値のない `let` は、バリアントごとに `impl let` で実装します。
-
-```cake
-let Animal: enum {
-    Dog[name@String] { impl let cry: { self | $name + ": ワン" } }
-    Cat {
-        impl let cry: { self | "ニャー" }
-        impl let loud: { self | super$loud + "!!" }   // 既定のメンバーを上書きする
-    }
-
-    let cry@Self -> String                 // バリアントが実装する。忘れると型エラー
-    let loud: { self | self$cry + "!" }    // 共通の既定のメンバー
-    @java.lang.Runnable { impl let run: { self | self$loud ~ outln } }
-}
-
-let pets: #("ポチ" ~ Animal.Dog, Animal.Cat)
-pets ~ for { p | p$run }
-// => ポチ: ワン!
-// => ニャー!!!
-```
-
-### 8. trait
-
-Java の interface にあたります。既定の実装を持て、実装する側は `impl` と明示します。
-
-```cake
-let Named: trait {
-    let name@Self -> String
-    let hello: { self | "こんにちは、" + self$name }   // 既定の実装
-}
-
-let Dog: [id@Int] {
-    @Named { impl let name: { self | "犬" + $id } }
-}
-
-(7 ~ Dog)$hello ~ outln
-// => こんにちは、犬7
-```
-
-型引数のある trait も書けます。
-
-```cake
-let Box<T!>: trait { let get@Self -> T! }
-let IntBox: [n@Int] { @Box<Int> { impl let get: { self | $n } } }
-
-let plusOne@Box<Int> -> Int: { b | b$get + 1 }
-(3 ~ IntBox) ~ plusOne ~ outln
-// => 4
-```
-
-### 9. 演算子を自分の型に付ける
-
-Java では `a.add(b).multiply(c)` と書くところを、`+` や `*` で書けます。
-
-```cake
-let Vec: [x@Double, y@Double] {
-    @Add { impl let add: { o, self | ($x + o$x, $y + o$y) ~ Self } }
-    @Neg { impl let neg: { self | (-$x, -$y) ~ Self } }
-    @Scale { impl let scale: { k, self | ($x * k, $y * k) ~ Self } }
-    @Show { impl let show: { self | "(" + $x + ", " + $y + ")" } }
-}
-
-let v: (1.0, 2.0) ~ Vec
-v + v * 2 ~ outln
-// => (3.0, 6.0)
--v ~ outln
-// => (-1.0, -2.0)
-```
-
-比べ方は `Eq`、ハッシュは `Hash` で決めます。`Eq` は Java の `equals`、`Hash` は `hashCode` にもなるので、`HashMap` のキーにも使えます。`@AutoHash` と書けば、ハッシュはコンパイラが作ります。`Eq` だけで `Hash` がないと警告が出ます。
-
-```cake
-let Ratio: [n@Int, d@Int] {
-    @Eq { impl let eq: { o, self | $n * o$d = o$n * $d } }
-    @Hash { impl let hash: { self | ($n * 1.0 / $d)$hashCode } }
-}
-((1, 2) ~ Ratio) = ((2, 4) ~ Ratio) ~ outln
-// => true
-#((1, 2) ~ Ratio, (2, 4) ~ Ratio, (1, 3) ~ Ratio)$distinct$size ~ outln
-// => 2
-```
-
-### 10. 継承
-
-親のコンストラクタに渡す値を、宣言の中に書きます。親のフィールドもそのまま使えます。上書きには `impl` が必要で、書き忘れるとエラーになります（Java の `@Override` は省略できます）。
-
-```java
-class Animal {
-    final String name;
-    Animal(String name) { this.name = name; }
-    String hello() { return "私は" + name; }
-}
-class Dog extends Animal {
-    final int age;
-    Dog(String name, int age) { super(name); this.age = age; }
-    @Override String hello() { return super.hello() + "、" + age + "歳"; }
-}
-```
-
-```cake
-let Animal: [name@String] {
-    let hello: { self | "私は" + $name }
-}
-let Dog: [name@String, age@Int] <- Animal[name] {
-    impl let hello: { self | super$hello + "、" + $age + "歳" }
-}
-
-let greet@Animal -> Unit: { a | a$hello ~ outln }
-("ポチ", 3) ~ Dog ~ greet
-// => 私はポチ、3歳
-```
-
-### 11. Seq と遅延評価
-
-`Seq` は変更できない列です。`map` や `filter` は遅延評価で、Java の `Stream` と違って何度でも使えます。使うたびに計算し直すので、結果を固定したいときは `~ collect` を付けます。
-
-```cake
-let words: #("apple", "fig", "kiwi")     // Seq<String> と推論される
-let lens: words$map { w | w$length }     // Seq<Int>
-
-lens ~ outln
-// => [5, 3, 4]
-lens$sum ~ outln                         // もう一度使ってよい
-// => 12
-words#1 ~ outln                          // 要素の取り出し
-// => fig
-```
-
-要素の型が違うものを足すと、型エラーになります。
-
-```cake-error
-#(1, 2) + "a" ~ outln
-```
-
-### 12. 型ごとの実装
-
-同じ名前の関数を、型ごとに書けます。変数の注釈ではなく値の実際の型で、いちばん具体的なものを選びます。コンパイル時に決まらなければ、実行時に選びます。どれも同じくらい合って決められないときは、エラーになります。Java のオーバーロードは、いつもコンパイル時の型だけで決まります。
-
-```cake
-let kind<Int>: { v | "整数" }
-let kind<String>: { v | "文字列" }
-let kind<_>: { v | "その他" }
-
-1 ~ kind ~ outln
-// => 整数
-let dynamic@_ -> _: { v | v ~ kind }     // _ は動的な型
-"a" ~ dynamic ~ outln
-// => 文字列
-```
-
-### 13. 行列の記法
-
-行列は、記法とパターンマッチの両方に対応しています。
-
-```cake
-use `matrix`
-
-let det@Matrix -> Double: match {
-    [| a |] => a
-    [| a, b; c, d |] => a * d - b * c
-    [| n x n |] => 0.0                   // 正方行列（同じ名前は、等しいときだけ合う）
-    [| r x c |] => panic { "正方行列ではありません: " + r + "x" + c }
-}
-
-let m: [| 1, 2; 3, 4 |]                  // 行は ; で区切る
-m ~ det ~ outln
-// => -2.0
-m * m = [| 7, 10; 15, 22 |] ~ outln
-// => true
-```
-
-## Java と一緒に使う
-
-### Cake から Java を使う
-
-`use` で取り込んだ Java のクラスは、Cake の型と同じように使えます。
-
-```cake
-use java.awt.Color
-use java.time.LocalDate
-
-((255, 0, 16) ~ Color)$getBlue ~ outln
-// => 16
-(2024, 2, 28) ~ LocalDate.of ~ outln
-// => 2024-02-28
-```
-
-Java の interface の実装も、クラスの継承もできます。
-
-```cake
-let Task: [name@String] {
-    @java.lang.Runnable { impl let run: { self | $name + " を実行" ~ outln } }
-}
-let th: ("仕事" ~ Task) ~ java.lang.Thread
-th$run
-// => 仕事 を実行
-
-let Bag: [label@String] <- java.util.ArrayList[] {
-    let show: { self | $label + ": " + self$size + " 個" }
-}
-("袋" ~ Bag)$show ~ outln
-// => 袋: 0 個
-```
-
-### Java から Cake を使う
-
-次の `shop.cake` を jar に書き出します。
-
-```cake-lib
-let Item: [name@String, cost@Int] {
-    let discount@Int -> Self -> Int: { percent, self | $cost - $cost * percent / 100 }
-}
-let Shape: enum { Circle[r@Double]; Empty }
-let find@String -> Seq<Item> -> Item?: { n, xs | xs$find { x | x$name = n } }
-let add@Int -> Int -> Int: { a, b | a + b }
-
-namespace Util {
-    let Point: [x@Int, y@Int]
-    let half@Double -> Double: { x | x / 2.0 }
-}
-```
-
-```powershell
-.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="jar shop.cake shop.jar com.example.shop"
-```
-
-Java からは、普通のクラスに見えます。
-
-```java-lib
-import com.example.shop.*;
-import com.example.shop.util.*;
-import java.util.*;
-
-public class Main {
-    public static void main(String[] args) {
-        Item tea = new Item("tea", 100);
-        System.out.println(tea.name() + " " + tea.discount(10));      // tea 90
-        System.out.println(Shop.add(1, 2));                           // 3
-
-        Optional<Item> found = Shop.find("tea", List.of(tea));
-        System.out.println(found.isPresent());                        // true
-
-        Shape s = new Shape.Circle(2);
-        if (s instanceof Shape.Circle c) System.out.println(c.r());   // 2.0
-
-        System.out.println(new Point(3, 4).y() + " " + Util.half(3)); // 4 1.5
-    }
-}
-```
-
-| Cake | Java |
+| 章 | 内容 |
 |---|---|
-| ファイル直下の関数と変数 | ファイル名のクラスの static メソッド |
-| レコード、継承 | クラス、サブクラス |
-| trait | interface |
-| enum | sealed interface と、入れ子のクラス |
-| `namespace Util` | パッケージ `….util`（関数と変数は、その中の `Util` クラス） |
-| `Seq<T>`、`T?`、`A -> B` | `List<T>`、`Optional<T>`、`Function<A, B>` |
-| 型引数 `T!` | ジェネリクス |
+| [1. 基本](docs/guide/01-basics.md) | 文と改行、リテラル、変数、分解、演算子と優先順位、数の型 |
+| [2. 関数](docs/guide/02-functions.md) | 呼び出し、`it`、途中までの適用、ブロック、合成、`return`、再帰、オーバーロード |
+| [3. 制御の流れ](docs/guide/03-control-flow.md) | `if`、`for`、範囲、`loop`、途中で抜ける方法、エラー |
+| [4. レコード](docs/guide/04-records.md) | 宣言、コピー、メソッドと `self`、静的なメンバー、後から足すメンバー |
+| [5. T? と Seq](docs/guide/05-maybe-and-seq.md) | `null` の代わり、列と遅延評価、`Map` |
+| [6. enum と match](docs/guide/06-enum-and-match.md) | バリアント、パターンの種類、網羅の検査、共通のメンバー |
+| [7. trait と演算子](docs/guide/07-traits.md) | trait、Java の interface、演算子の定義、`Eq` と `Hash` |
+| [8. 継承](docs/guide/08-inheritance.md) | `<-`、上書き、`super`、Java のクラスの継承 |
+| [9. 型](docs/guide/09-types.md) | 型の書き方、推論、型引数、動的な型、`is` |
+| [10. モジュールと Java](docs/guide/10-modules-and-java.md) | `namespace`、`use`、Java との行き来 |
+| [11. 文法の一覧](docs/guide/11-syntax.md) | 全構文の早見表、Java にあって Cake にないもの |
 
 ## 標準ライブラリ
 
@@ -640,8 +299,10 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 - 開発中の言語で、書き方や動きは変わることがあります。
 - 書き出した jar の実行にも、Java 24 以上が必要です。
 - 書き出した jar には、Cake のソースも入ります。
+- 例外を受け止める方法（`try` / `catch`）はありません。
+- メソッド（`obj$m`）どうしが末尾で呼び合う再帰は、深く続けるとスタックを使い切ります。
+- Cake の関数を、Java の関数型 interface の場所へ直接渡すことはできません。
 - Cake の trait を、Java のクラスで実装することはできません。
-
 - 型を書いていない引数の型が決まらないと、型エラーになることがあります。そのときは `@Int -> Int` のように書いてください。
 - エラーメッセージは日本語だけです。
 

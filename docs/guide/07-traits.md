@@ -1,0 +1,247 @@
+# 7. trait と演算子
+
+前: [enum と match](06-enum-and-match.md) ・ [目次](../../README.md#文法ガイド) ・ 次: [継承](08-inheritance.md)
+
+## trait
+
+Java の `interface` にあたります。値のない `let` が抽象メソッド、値のある `let` が `default` メソッドです。
+
+```java
+interface Named {
+    String name();
+    default String hello() { return "こんにちは、" + name(); }
+}
+
+record Dog(int id) implements Named {
+    public String name() { return "犬" + id; }
+}
+
+static String greet(Named n) { return n.hello() + "!"; }
+
+void main() {
+    System.out.println(greet(new Dog(7)));   // => こんにちは、犬7!
+}
+```
+
+```cake
+let Named: trait {
+    let name@Self -> String                          // 実装が必要。型は必ず書く
+    let hello: { self | "こんにちは、" + self$name }   // 既定の実装
+}
+
+let Dog: [id@Int] {
+    @Named { impl let name: { self | "犬" + $id } }
+}
+
+let greet@Named -> String: { n | n$hello + "!" }     // trait は型として使える
+7 ~ Dog ~ greet ~ outln
+// => こんにちは、犬7!
+```
+
+- 実装は、型の本体の `@Trait { }` の中に `impl let` で書きます。実装する trait がいくつもあれば、その数だけ並べます。
+- 型を宣言した後で実装することもできます（[下の節](#後から実装する)）。Java では、クラスの宣言を書き換えないとできません。
+- 足りないメンバーや、trait にない名前は型エラーになります。
+
+```cake-error
+let Named: trait { let name@Self -> String }
+let Dog: [id@Int] {
+    @Named { impl let nama: { self | "犬" } }
+}
+// 型エラー: Named に nama はありません
+```
+
+### 後から実装する
+
+型と同じ名前の [`namespace`](10-modules-and-java.md#namespace) の中に `@Trait { }` を書くと、宣言を変えずに実装を足せます。
+
+```cake
+let Dog: [id@Int]
+
+let Named: trait { let name@Self -> String }
+namespace Dog {
+    @Named { impl let name: { self | "犬" + $id } }
+}
+
+let greet@Named -> String: { n | "こんにちは、" + n$name }
+7 ~ Dog ~ greet ~ outln
+// => こんにちは、犬7
+```
+
+### 値のメンバーと、フィールドでの実装
+
+メンバーは関数でなくてもかまいません。`impl<Trait>` をフィールドに付けると、そのフィールドで trait のメンバーを実装できます。
+
+```java
+interface Sized { int size(); }
+record Box(int size) implements Sized {}   // 同じ名前のアクセサーが実装になる
+
+void main() {
+    System.out.println(new Box(3).size());   // => 3
+}
+```
+
+```cake
+let Sized: trait {
+    let size@Int
+    let isBig: { self | self$size > 10 }
+}
+let Box: [impl<Sized> size@Int, label@String]
+let Unit1: [name@String] { @Sized { impl let size: 1 } }
+
+let show@Sized -> String: { s | s$size + " " + s$isBig }
+(30, "箱") ~ Box ~ show ~ outln
+// => 30 true
+"単位" ~ Unit1 ~ show ~ outln
+// => 1 false
+```
+
+### 型引数
+
+trait の型引数は、名前の後に `<T!>` と書きます。実装するときは `@Box<Int>` のように決めます。
+
+```java
+interface Box<T> { T get(); }
+record IntBox(int n) implements Box<Integer> {
+    public Integer get() { return n; }
+}
+
+static int plusOne(Box<Integer> b) { return b.get() + 1; }
+
+void main() {
+    System.out.println(plusOne(new IntBox(3)));   // => 4
+}
+```
+
+```cake
+let Box<T!>: trait { let get@Self -> T! }
+let IntBox: [n@Int] {
+    @Box<Int> { impl let get: { self | $n } }
+}
+
+let plusOne@Box<Int> -> Int: { b | b$get + 1 }
+3 ~ IntBox ~ plusOne ~ outln
+// => 4
+```
+
+### 実装しているかを調べる
+
+Java の `instanceof` には、`is` を使います。`if` の中では、その型として使えます（[型の絞り込み](09-types.md#is-と型の絞り込み)）。
+
+## Java の interface
+
+Java の interface も、trait と同じ書き方で実装できます。`use` で取り込むか、パッケージから書きます。
+
+```java
+import java.util.*;
+
+record ByLength() implements Comparator<String> {
+    public int compare(String a, String b) { return a.length() - b.length(); }
+}
+
+void main() {
+    var words = new ArrayList<>(List.of("ccc", "a", "bb"));
+    words.sort(new ByLength());
+    System.out.println(words);   // => [a, bb, ccc]
+}
+```
+
+```cake
+use java.util.Comparator
+use java.util.ArrayList
+
+let ByLength: [sign@Int] {
+    @Comparator<String> {
+        impl let compare: { a, b, self | $sign * (a$length - b$length) }
+    }
+}
+
+let words: unit ~ ArrayList<>
+#("ccc", "a", "bb") ~ for { w | w ~ words$add }
+1 ~ ByLength ~ words$sort
+words ~ outln
+// => [a, bb, ccc]
+```
+
+Java のラムダと違い、**Cake の関数を Java の関数型 interface（`Runnable`、`Comparator` など）の場所へ直接渡すことはできません。** 上のように、interface を実装した型を作って渡します。
+
+## 演算子
+
+Java では、自分の型に `+` を使えません。Cake では、決まった trait を実装すると使えるようになります。
+
+```java
+record Vec(double x, double y) {
+    Vec add(Vec o) { return new Vec(x + o.x, y + o.y); }
+    Vec scale(double k) { return new Vec(x * k, y * k); }
+}
+
+void main() {
+    var v = new Vec(1, 2);
+    System.out.println(v.add(v.scale(2)));   // => Vec[x=3.0, y=6.0]
+}
+```
+
+```cake
+let Vec: [x@Double, y@Double] {
+    @Add { impl let add: { o, self | ($x + o$x, $y + o$y) ~ Self } }
+    @Neg { impl let neg: { self | (-$x, -$y) ~ Self } }
+    @Scale { impl let scale: { k, self | ($x * k, $y * k) ~ Self } }
+    @Show { impl let show: { self | "(" + $x + ", " + $y + ")" } }
+}
+
+let v: (1.0, 2.0) ~ Vec
+v + v * 2 ~ outln
+// => (3.0, 6.0)
+-v ~ outln
+// => (-1.0, -2.0)
+v / 2 ~ outln
+// => (0.5, 1.0)
+```
+
+| trait | 書くメンバー | 使えるようになるもの |
+|---|---|---|
+| `@Add` | `add@Self -> Self -> Self` | `a + b` |
+| `@Sub` | `sub@Self -> Self -> Self` | `a - b` |
+| `@Mul` | `mul@Self -> Self -> Self` | `a * b` |
+| `@Div` | `div@Self -> Self -> Self` | `a / b` |
+| `@Neg` | `neg@Self -> Self` | `-a` |
+| `@Scale` | `scale@Double -> Self -> Self` | 数との `a * 2`、`2 * a`、`a / 2` |
+| `@Eq` | `eq@Self -> Self -> Bool` | `a = b`、`a != b` |
+| `@Hash` | `hash@Self -> Int` | `HashMap` のキー、`$distinct` など |
+| `@Show` | `show@Self -> String` | `~ outln` や、文字列との `+` での表示 |
+
+- `a - b` は `b ~ a$sub` として呼ばれます。引数の並びは、右側（`o`）が先、`self` が後です。
+- これらの trait は、`@Add` などと書くだけで自動で読み込まれます。
+- 新しい記号の演算子は作れません。`<` などの大小の比較も、自分の型には付けられません。
+
+### Eq、Hash、AutoHash
+
+レコードの `=` は、すべてのフィールドを比べます。違う比べ方をしたいときに `@Eq` を書きます。`@Eq` は Java の `equals`、`@Hash` は `hashCode` にもなります。
+
+```java
+record Ratio(int n, int d) {
+    @Override public boolean equals(Object o) {
+        return o instanceof Ratio r && n * r.d == r.n * d;
+    }
+    @Override public int hashCode() { return Double.hashCode(n * 1.0 / d); }
+}
+
+void main() {
+    System.out.println(new Ratio(1, 2).equals(new Ratio(2, 4)));   // => true
+}
+```
+
+```cake
+let Ratio: [n@Int, d@Int] {
+    @Eq { impl let eq: { o, self | $n * o$d = o$n * $d } }
+    @Hash { impl let hash: { self | ($n * 1.0 / $d)$hashCode } }
+}
+((1, 2) ~ Ratio) = ((2, 4) ~ Ratio) ~ outln
+// => true
+#((1, 2) ~ Ratio, (2, 4) ~ Ratio, (1, 3) ~ Ratio)$distinct$size ~ outln
+// => 2
+```
+
+- `@AutoHash` と書くと、すべてのフィールドから計算するハッシュをコンパイラが作ります。`{ }` はいりません。すべてのフィールドが等しくないと等しくならない `eq` に使います。
+- `@Eq` だけで、`@Hash` も `@AutoHash` もないと、警告が出ます。Java では `hashCode` の書き忘れに気づけないところです。
+
+enum では、バリアントではなく enum の本体に書きます。

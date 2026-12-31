@@ -43,3 +43,7 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### 公開しない作業用のメモ ###
+/CLAUDE.md
+/docs/HANDOVER.md

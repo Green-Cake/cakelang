@@ -655,4 +655,9 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 
 - `parity` は、[cake-tests](cake-tests) のすべてのプログラムをインタプリタとコンパイル版で実行し、結果が同じかを比べます。最後の行が `不一致 0` なら合格です。
 - `javaapi` は、[java-tests](java-tests) の Cake を jar に書き出し、Java から使って出力を比べます。
-- 言語の細かい仕様と、処理系の構成は [docs/HANDOVER.md](docs/HANDOVER.md) にあります。
+
+## ライセンス
+
+Copyright (C) 2026 Green-Cake
+
+[GNU Affero General Public License v3.0](LICENSE)（AGPL-3.0）で公開しています。

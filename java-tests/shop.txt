@@ -20,6 +20,8 @@ hello Int String
 shown
 count 2
 1.5 0 4
+12 6 false 42 9
+5 1 2 shop.util.Corner
 Cake に null は渡せません（ないことを表すときは Optional.empty()）
 例外 CAKE RUNTIME PANIC! msg: だめ: 1
 変更できない

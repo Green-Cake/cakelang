@@ -28,7 +28,7 @@ import java.util.Optional
 //   let discount@Int -> Self -> … → item.discount(10)
 //   trait                        → interface（メソッドは default。Java で実装することはできない）
 //   enum                         → sealed interface shop.Shape と、入れ子の Shape.Circle
-//   namespace Util               → class shop.Util（static メソッド）
+//   namespace Util               → パッケージ shop.util。中の型は shop.util.Point、関数と変数は shop.util.Util の static メソッド
 //   直下の関数と変数                → 入口のクラス shop.Shop の static メソッド
 //
 // 値の計算はすべて CakeApi を通して Cake の関数を呼ぶ。ここでは名前と型を付けるだけ。
@@ -43,12 +43,15 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
     private val inner = LinkedHashMap<String, Pair<String, String>>() // 入れ子のクラス → (外側, 名前)
     private val interfaces = HashSet<String>()
     private val spaces = ArrayList<Triple<String, String, NsInfo>>()  // namespace の (クラスの名前, 道筋, 中身)
+    private val packages = HashSet<String>()                    // namespace のパッケージ
+    private val classNames = HashSet<String>()                  // 型の外に置くクラスの名前（パッケージの名前と重ならないように先に集める）
     private val roots = LinkedHashMap<String, Binding>()        // 入口のクラスに置く関数と変数
     private val used = hashSetOf(entry.lowercase())             // Windows のファイル名は大文字と小文字を区別しない
 
     private val cdEntry = ClassDesc.of(entry)
 
     init {
+        for (n in p.declared) if (checker.global(n)?.let { prune(it.scheme.ty) } is TTypeValue) classNames += "$pkg.$n"
         for (f in p.files) {
             val library = f.display.startsWith("<")
             if (library && "operators" in f.display) continue // Eq や Add の interface は、内部の名前のまま
@@ -61,14 +64,14 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
                 }
                 for (name in declared) {
                     val b = checker.global(name) ?: continue
-                    if (!place(name, b, null, "") && !library) roots.putIfAbsent(name, b)
+                    if (!place(name, b, null, "", pkg) && !library) roots.putIfAbsent(name, b)
                 }
             }
         }
     }
 
-    /** 型と namespace なら、クラスの名前を決める。それ以外の値なら false */
-    private fun place(name: String, b: Binding, outer: String?, path0: String): Boolean {
+    /** 型と namespace なら、クラスの名前を決める。それ以外の値なら false。outer … 外側の型のクラス。space … 型の外なら、置くパッケージ */
+    private fun place(name: String, b: Binding, outer: String?, path0: String, space: String): Boolean {
         val path = path0 + name
         val t = prune(b.scheme.ty)
         if (t !is TTypeValue && t !is TNs) return false
@@ -82,7 +85,8 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
         if (t is TTypeValue && (i == null || i in names)) return true // 組み込みや Java の型と、別名
         if (t is TNs && spaces.any { it.third === t.ns }) return true
         if (!isJavaName(name)) return true
-        val cls = if (outer == null) (if (pkg.isEmpty()) "" else "$pkg.") + name else "$outer\$$name"
+        if (t is TNs && outer == null) { packageOf(name, t.ns, "$path.", space); return true }
+        val cls = if (outer == null) "$space.$name" else "$outer\$$name"
         if (!used.add(cls.lowercase())) return true
         if (outer != null) inner[cls] = outer to name
         if (i != null) { names[i] = cls; paths[i] = path }
@@ -96,8 +100,21 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             is TypeEntity.Trait -> { interfaces += cls; null }
             else -> (t as TNs).ns.also { spaces += Triple(cls, path, it) }
         }
-        members?.members?.forEach { (m, mb) -> if (m != "Self" && m != "Super") place(m, mb, cls, "$path.") }
+        members?.members?.forEach { (m, mb) -> if (m != "Self" && m != "Super") place(m, mb, cls, "$path.", space) }
         return true
+    }
+
+    /** namespace Hoge { … } → パッケージ <space>.hoge。関数と変数は、その中のクラス Hoge（同じ名前の型があれば HogeModule）*/
+    private fun packageOf(name: String, ns: NsInfo, path: String, space: String) {
+        var sub = "$space.${packageName(name)}"
+        // 同じ名前のクラスがあると、Java からパッケージの中を指せない
+        while (sub in classNames || !packages.add(sub)) sub += "_"
+        val types = ns.members.filter { (m, b) -> m != "Self" && !isValue(b) }
+        for ((m, b) in types) if (prune(b.scheme.ty) is TTypeValue) classNames += "$sub.$m"
+        for ((m, b) in types) place(m, b, null, path, sub)
+        var cls = "$sub.$name"
+        while (!used.add(cls.lowercase())) cls += "Module"
+        spaces += Triple(cls, path.dropLast(1), ns)
     }
 
     // ---------- 型 ----------
@@ -286,7 +303,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
     }
 
     /** namespace のクラス: 名前 → 中身を作る関数 */
-    fun namespaces(): List<Pair<String, (ClassBuilder) -> Unit>> = spaces.map { (cls, path, ns) ->
+    fun namespaces(): List<Pair<String, (ClassBuilder) -> Unit>> = spaces.filter { s -> s.third.members.values.any(::isValue) }.map { (cls, path, ns) ->
         cls to { cb: ClassBuilder ->
             innerClasses(cb, cls)
             val ms = Methods(cb, false)

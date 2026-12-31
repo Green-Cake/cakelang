@@ -59,5 +59,15 @@ namespace Util {
     let half@Double -> Double: { x | x / 2.0 }
     let Point: [x@Int, y@Int]
     let origin: (0, 0) ~ Point
+    let Corner: [z@Int] <- Point[z, z] { let sum@Self -> Int: { self | $x + $y } }
+    let Mark: enum { At[p@Point]; Off }
+    // 入れ子の namespace は、入れ子のパッケージになる
+    namespace Deep.Down { let far@Point -> Int: { p | p$x + total } }
 }
+// 同じ namespace には足していける
+namespace Util { let double@Int -> Int: { n | n * 2 } }
+// 予約語、同じ名前の型、同じつづりの型
+namespace Default { let Default: [v@Int]; let one: 1 ~ Default }
+let lower: [n@Int]
+namespace Lower { let Inner: [n@Int] { let up: { self | ($n + 1) ~ lower } } }
 "loaded" ~ outln

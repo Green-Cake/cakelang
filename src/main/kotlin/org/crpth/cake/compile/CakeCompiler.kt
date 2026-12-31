@@ -189,7 +189,7 @@ object CakeCompiler {
     fun compile(src: CakeSourceSet, prefix0: String = "CakeProgram", pkg: String? = null): CompiledProgram {
         val p = CakeLinker.collect(src)
         // ファイル名と同じ名前の型（shop.cake の Shop）があれば、関数のクラスの名前をずらす
-        val prefix = if (pkg != null && p.declared.any { it.equals(prefix0.substringAfterLast('.'), ignoreCase = true) }) prefix0 + "Module" else prefix0
+        val prefix = if (pkg != null && p.files.any { f -> f.ast.children.any { it is NodeVarDecl && it.name.equals(prefix0.substringAfterLast('.'), ignoreCase = true) } }) prefix0 + "Module" else prefix0
         val probe = CakeRuntime(File(".")) // 組み込みの名前と、実行時の namespace を調べるため
         val runtimeNames = probe.scope.localNames().toSet()
         val checker = CakeTypeChecker(runtimeNames, probe)

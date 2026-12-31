@@ -1,4 +1,7 @@
 import shop.*;
+import shop.default_.DefaultModule;
+import shop.util.*;
+import shop.util.deep.down.Down;
 import java.util.*;
 import java.util.function.Function;
 
@@ -67,7 +70,11 @@ public class Main {
         Shop.tick();
         Shop.tick();
         System.out.println("count " + Shop.count());
-        System.out.println(Util.half(3) + " " + Util.origin().x() + " " + new Util.Point(3, 4).y());
+        System.out.println(Util.half(3) + " " + Util.origin().x() + " " + new Point(3, 4).y());
+        Point corner = new Corner(6);
+        Mark mark = new Mark.At(corner);
+        System.out.println(((Corner) corner).sum() + " " + ((Mark.At) mark).p().x() + " " + (Mark.Off() instanceof Mark.At) + " " + Util.double_(21) + " " + Down.far(corner));
+        System.out.println(new shop.default_.Default(5).v() + " " + DefaultModule.one().v() + " " + new shop.lower_.Inner(1).up().n() + " " + corner.getClass().getName());
 
         // エラー
         try { new Item(null, 1, List.of()); } catch (NullPointerException e) { System.out.println(e.getMessage()); }

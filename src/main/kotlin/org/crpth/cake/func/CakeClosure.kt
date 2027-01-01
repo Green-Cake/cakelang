@@ -77,7 +77,6 @@ class CakeClosure(val node: NodeFunction, private val runtime: CakeRuntime, priv
             val result = node.block.evalAt(runtime)
             if(result is TailCall) {
                 result.popped = frame
-                frame.tailExited = true
             }
             return boxed(result, box)
 

@@ -1,10 +1,12 @@
 package org.crpth.cake
 
+import org.crpth.cake.func.TailExit
 import org.crpth.cake.type.CakeType
 
 class Scope(val parent: Scope? = null, var prefix: String = "") {
 
-    var tailExited = false
+    /** 末尾呼び出しを返して抜けた関数のスコープなら、その続きを実行している trampoline の目印 */
+    var tailExit: TailExit? = null
 
     var returnable = false
     var running = false

@@ -12,7 +12,7 @@ class NodeReturn(val value: INode?) : INode {
         val v = value?.evalAt(runtime) ?: Unit
         val target = runtime.scope.returnTarget()
             ?: throw RuntimeException("return は引数付きの関数 { x | ... } の中でのみ使えます")
-        if (!target.running && !target.tailExited) throw RuntimeException("return: 戻り先の関数は既に終了しています")
+        if (!target.running && target.tailExit?.active != true) throw RuntimeException("return: 戻り先の関数は既に終了しています")
         throw ReturnSignal(target, v)
     }
 }

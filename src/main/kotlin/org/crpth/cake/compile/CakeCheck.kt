@@ -21,23 +21,50 @@ object CakeCheck {
     @Synchronized
     fun check(text: String, name: String, baseDir: File, unsaved: Map<String, String> = emptyMap()): List<Problem> {
         val problems = ArrayList<Problem>()
-        fun add(message: String, pos: SourcePos?, warning: Boolean) {
+        run(text, name, baseDir, unsaved) { message, pos, warning ->
             problems += Problem(message, pos?.file ?: name, pos?.line ?: 0, pos?.col ?: 0, warning)
         }
+        return problems
+    }
+
+    /** 調べ終わった型検査。構文エラーがあれば null */
+    private fun run(text: String, name: String, baseDir: File, unsaved: Map<String, String>, add: (String, SourcePos?, Boolean) -> Unit): CakeTypeChecker? {
         val files = StringSourceSet(name, text, baseDir)
         val sources = object : CakeSourceSet by files {
             override fun read(key: String): Pair<String, String> =
                 unsaved[key]?.takeIf { key != files.mainKey }?.let { File(key).name to it } ?: files.read(key)
         }
+        var checker: CakeTypeChecker? = null
         try {
             val rt = CakeRuntime(baseDir)
             rt.onWarning = { message, pos -> add(message, pos, true) }
-            CakeTypeChecker(rt.scope.localNames().toSet(), rt).check(CakeLinker.collect(sources))
+            val program = CakeLinker.collect(sources)
+            checker = CakeTypeChecker(rt.scope.localNames().toSet(), rt)
+            checker.check(program)
         } catch (e: CakeError) {
             for (x in e.all) add(x.reason, x.trace.firstOrNull(), false)
         }
-        return problems
+        return checker
     }
+
+    /** 補完で調べるとき、キャレットの所の名前の代わりに書いておくもの（p$CakeCaretName）*/
+    const val CARET = "CakeCaretName"
+
+    /** $ の後に書ける名前。type は左の値に付けたときの型、owner はそれを持つ型、field はレコードのフィールドか */
+    class Member(val name: String, val type: String, val owner: String, val field: Boolean)
+
+    /** $CARET と書いた所の、左の値のメンバー。構文エラーで読めないか、型が分からなければ null */
+    @Synchronized
+    fun members(text: String, name: String, baseDir: File, unsaved: Map<String, String> = emptyMap()): List<Member>? =
+        run(text, name, baseDir, unsaved) { _, _, _ -> }?.caretMembers()
+
+    /**
+     * (line, column) にある名前 word の型。$word と .word は記号の位置、let はその行の let の位置を渡す。
+     * param が 0 以上なら、その位置から始まる関数 { x, y | … } の param 番目の引数の型。分からなければ null
+     */
+    @Synchronized
+    fun typeAt(text: String, name: String, baseDir: File, line: Int, column: Int, word: String, param: Int = -1, unsaved: Map<String, String> = emptyMap()): String? =
+        run(text, name, baseDir, unsaved) { _, _, _ -> }?.typeAt(name, line, column, word, param)
 
     /** いつも使える名前（組み込みの関数と型）*/
     @Synchronized

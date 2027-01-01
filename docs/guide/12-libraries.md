@@ -1,4 +1,4 @@
-# 12. 文字列、JSON、通信
+# 12. 文字列、JSON、通信、ファイル、日時
 
 標準ライブラリのうち、`text`、`json`、`http` の使い方です。どれも ``use `名前` `` で読み込みます。
 
@@ -144,3 +144,73 @@ let q: ("Accept", "text/plain") ~ (("PUT", url) ~ Http.request)$header
 ```
 
 通信はブラウザーの Playground では使えません。
+
+## file — ファイルとフォルダー
+
+場所を `Path` で表し、`/` でつなぎます。失敗するかもしれない操作は `Result` を返します。
+
+```
+use `file`
+
+let dir: "data" ~ Path
+let memo: dir / "memo.txt"
+
+dir$makeDirs$get
+("こんにちは" ~ memo$write)$get
+memo$read ? "" ~ outln                       // こんにちは
+memo$readLines ~ match {
+    Value[ls] => ls$size + " 行"
+    Error[e]  => "読めない"
+} ~ outln                                    // 1 行
+dir$list$get$map { f | f$name } ~ outln      // [memo.txt]
+```
+
+| 種類 | メンバー |
+|---|---|
+| 場所 | `$name`、`$stem`（拡張子なしの名前）、`$ext`、`$parent`（`Path?`）、`$absolute`、`"png" ~ p$withExt` |
+| 調べる | `$exists`、`$isFile`、`$isDir`、`$size`、`$modified`（`DateTime`） |
+| 読み書き | `$read`、`$readLines`、`s ~ p$write`（上書き）、`s ~ p$append`、`lines ~ p$writeLines` |
+| フォルダー | `$list`（すぐ中のもの）、`$walk`（奥のものも含む、すべてのファイル）、`$makeDirs` |
+| 動かす、消す | `to ~ p$copyTo`、`to ~ p$moveTo`（行き先があれば `Error`）、`$delete`、`$deleteAll`（中身もすべて） |
+
+`$exists` から `$isDir` までの3つのほかは、`$size` から下がすべて `Result` です。`unit ~ Path.current`、`unit ~ Path.home`、`unit ~ Path.makeTemp`（一時フォルダーを作る。`Result`）もあります。文字は UTF-8 で読み書きします。
+
+## time — 日付と時刻
+
+```cake
+use `time`
+
+let d: (2027, 1, 31) ~ Date
+d + (3 ~ Period.days) ~ outln
+// => 2027-02-03
+d + (1 ~ Period.months) ~ outln
+// => 2027-02-28
+(((2027, 12, 25) ~ Date) - d)$dayCount ~ outln
+// => 328
+d < ((2027, 2, 1) ~ Date) ~ outln
+// => true
+"M月d日" ~ d$format ~ outln
+// => 1月31日
+
+let t: (9, 30) ~ d$at
+t + (90 ~ Duration.minutes) ~ outln
+// => 2027-01-31T11:00
+(2 ~ Duration.hours) + (30 ~ Duration.minutes) ~ outln
+// => 2:30:00
+
+("2027-02-30" ~ Date.parse) ~ match { Value[x] => x ~ str; Error[_] => "ない日付" } ~ outln
+// => ない日付
+```
+
+| 型 | 表すもの | 作り方 |
+|---|---|---|
+| `Date` | 日付 | `(2027, 1, 31) ~ Date`、`unit ~ Date.today`、`Date.parse`、`Date.parseAs` |
+| `DateTime` | 日付と時刻 | `(9, 30) ~ d$at`、`unit ~ DateTime.now`、`DateTime.parse`、`DateTime.parseAs` |
+| `Period` | 暦の上の間（月と日） | `Period.days`、`weeks`、`months`、`years` |
+| `Duration` | 時計で計る長さ | `Duration.seconds`、`millis`、`minutes`、`hours`、`{ … } ~ Duration.measure` |
+
+- `Date` には `Period` を、`DateTime` には `Period` と `Duration` を、足したり引いたりできます。
+- `Date` どうしの差は `Period`（日だけ）、`DateTime` どうしの差は `Duration` です。
+- 曜日は `$weekday`（enum の `Weekday`）、満ちた月の数は `to ~ d$monthsUntil`、間の日付の列は `to ~ d$until` です。
+- `(2027, 2, 30) ~ Date` のような、ない日付は、計算や表示に使ったときにエラーになります。先に調べるときは `Date.of` を使います（`Result`）。
+- 時差は扱いません。時差のいる計算には、`java.time` を直接使ってください。

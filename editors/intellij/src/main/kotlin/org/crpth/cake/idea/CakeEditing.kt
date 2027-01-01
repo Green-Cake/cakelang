@@ -3,6 +3,7 @@ package org.crpth.cake.idea
 import com.intellij.codeInsight.completion.CompletionContributor
 import com.intellij.codeInsight.completion.CompletionParameters
 import com.intellij.codeInsight.completion.CompletionResultSet
+import com.intellij.codeInsight.completion.PrioritizedLookupElement
 import com.intellij.codeInsight.editorActions.SimpleTokenSetQuoteHandler
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.icons.AllIcons
@@ -83,7 +84,7 @@ class CakeStructure : PsiStructureViewFactory {
     }
 }
 
-/** 名前の補完。$ と . の後にはメンバーを、ほかの所では使える名前とキーワードを出す */
+/** 名前の補完。$ の後には左の値の型のメンバーを（型が分からなければ、名前だけで探したものを）、. の後にはメンバーを、ほかの所では使える名前とキーワードを出す */
 class CakeCompletion : CompletionContributor() {
     override fun fillCompletionVariants(parameters: CompletionParameters, result: CompletionResultSet) {
         val leaf = parameters.position
@@ -99,7 +100,14 @@ class CakeCompletion : CompletionContributor() {
             result.addElement(item)
         }
         when (CakeScopes.position(e)) {
-            CakeScopes.Position.MEMBER -> { CakeScopes.receiver(e).forEach(::add); CakeScopes.members(file).forEach(::add) }
+            CakeScopes.Position.MEMBER -> CakeTyped.members(file, parameters.offset)?.let { members ->
+                members.forEachIndexed { i, m ->
+                    val icon = if (m.field) AllIcons.Nodes.Field else AllIcons.Nodes.Method
+                    val item = LookupElementBuilder.create(m.name).withIcon(icon).withTailText("  " + m.type, true).withTypeText(m.owner, true).withBoldness(m.field)
+                    // フィールドと、その型で宣言したものを先に、Java から来たものを後に出す
+                    result.addElement(PrioritizedLookupElement.withPriority(item, (members.size - i).toDouble()))
+                }
+            } ?: run { CakeScopes.receiver(e).forEach(::add); CakeScopes.members(file).forEach(::add) }
             CakeScopes.Position.QUALIFIED -> CakeScopes.qualified(e).forEach(::add)
             else -> {
                 CakeScopes.plain(e).forEach(::add)

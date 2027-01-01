@@ -1,6 +1,7 @@
 // swing.cake の部品（画面を出さずに確かめられるもの）と、ファイルの読み書き
 ("java.awt.headless", "true") ~ java.lang.System.setProperty
 use `swing`
+use `file`
 use java.awt.image.BufferedImage
 
 let b: ("押す", { e | "押された" ~ outln }) ~ Swing.button
@@ -78,5 +79,5 @@ let t: 12 ~ Swing.textArea ~ Swing.dark$text
 (("ctrl LEFT" ~ javax.swing.KeyStroke.getKeyStroke) ~ t$getInputMap$get) ~ outln
 
 let path: ("java.io.tmpdir" ~ java.lang.System.getProperty) + "/cake_text_test.txt"
-(path, "1 行目\n日本語") ~ IO.writeText
-(path ~ IO.readText) ~ outln
+("1 行目\n日本語" ~ (path ~ Path)$write)$get
+(path ~ Path)$read$get ~ outln

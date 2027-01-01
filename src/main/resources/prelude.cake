@@ -37,35 +37,8 @@ namespace IO {
 
     use `dataframe`
 
-    let File: java.io.File<String>
-    let FileReader: java.io.FileReader<File>
-    let BufferedReader: java.io.BufferedReader<java.io.Reader>
-
-    // path: absolute or relative path of the target file.
-    let streamLines: { path |
-        let reader: (path ~ File ~ FileReader)$get ~ BufferedReader
-        reader$lines
-    }
-
-    let readLines: { path | path ~ streamLines ~ collect }
-
-    // lines の各要素を 1 行ずつ書く（上書き）
-    let PrintWriter: java.io.PrintWriter<String>
-    let writeLines: { path, lines |
-        let w: (path ~ PrintWriter)$get
-        lines ~ for { l | (l ~ str) ~ w$println<String> }
-        w$close
-        unit
-    }
-
-    // ファイル全体を 1 つの文字列として読み書きする（UTF-8）
-    let readText: { path | ((path ~ File)$toPath ~ java.nio.file.Files.readString)$get }
-    let writeText: { path, text |
-        let w: (path ~ PrintWriter)$get
-        (text ~ str) ~ w$print<String>
-        w$close
-        unit
-    }
+    // 行の Seq（UTF-8）。ファイルの読み書きは、ほかは file.cake にある
+    let readLines: { path | (((path ~ java.io.File<String>)$toPath ~ java.nio.file.Files.readAllLines<java.nio.file.Path>)$get) ~ collect }
 
     // CSV を読む: ファイルのパス、行の Stream、行の Seq のどれか
     let readCsv<String>: { path | path ~ readLines ~ DataFrame.of }

@@ -1194,8 +1194,10 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     }
 
     private fun declScheme(c: NodeVarDecl, env: TEnv): Scheme {
-        val ps = c.typeParams.filter { it !in env.ownerParams }.map { param(it) }
-        val envT = TEnv(env, typeParams = env.typeParams + ps.associateBy { it.name })
+        // @Add<Int, T!> の T は、型の本体の T
+        val owned = if (c.operator == null) emptyList() else currentSelf?.params.orEmpty().toList()
+        val ps = c.typeParams.filter { p -> p !in env.ownerParams && owned.none { it.name == p } }.map { param(it) }
+        val envT = TEnv(env, typeParams = env.typeParams + (owned + ps).associateBy { it.name })
         return Scheme(ps, resolveType(c.typeAnn!!, envT))
     }
 
@@ -1438,7 +1440,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         else -> k === other
     }
 
-    private fun overloadCall(n: NodeCall, b: Binding, env: TEnv): Ty {
+    /** op は、@Sub<R, V> の演算として調べるときの記号（引数は右辺だけ。n.target の左が左辺）*/
+    private fun overloadCall(n: NodeCall, b: Binding, env: TEnv, op: String? = null): Ty {
         val member = n.target is NodeMember
         val name = if (member) (n.target as NodeMember).name else (n.target as NodeVar).name
         val argTys = n.args.map { if (it is NodeFunction) null else infer(it, env) }
@@ -1467,7 +1470,9 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 if (!member) overloadCalls[n] = cand.decl
                 cand.scheme?.let { instantiate(it) } ?: TDyn
             }
-            OverloadChoice.None -> if (argTys.any { it != null && unsure(it) }) known() else err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
+            OverloadChoice.None -> if (argTys.any { it != null && unsure(it) }) known()
+                else if (op != null) err(n, "$op に使えない型です: ${showTy(((n.target as NodeMember).target as TypedNode).type)} と ${showTy(argTys[0]!!)}（右辺に使える型: ${b.cands.joinToString("、") { showTy(it.key[0]) }}）")
+                else err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
             is OverloadChoice.Conflict -> err(n, "$name: " + overloadConflict(
                 argTys.joinToString { it?.let(::showTy) ?: "関数" }, choice.indices.map { i -> b.cands[i].key.joinToString { showTy(it) } }))
             OverloadChoice.Ambiguous, OverloadChoice.Unknown -> TDyn // 実行時に選ぶ（残りの引数を待って選ぶこともある）
@@ -1816,10 +1821,25 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         fun view(t: Ty, trait: String) = operatorView(t, trait)
         fun number(t: Ty) = isNum(t) || isNumber(t)
         if (op == "-" && (n.left as? NodeConst)?.value == 0) return view(b, "Neg")
-        if (op == "*" && number(b)) return view(a, "Scale")
+        if (op == "*" && number(b)) view(a, "Scale")?.let { return it }
         if (op == "*" && number(a)) return view(b, "Scale")
-        if (op == "/" && number(b)) return view(a, "Scale")
-        val self = view(a, Operators.BINARY[op] ?: return null) ?: return null
+        if (op == "/" && number(b)) view(a, "Scale")?.let { return it }
+        val trait = Operators.BINARY[op] ?: return null
+        val self = view(a, trait)
+        if (self == null) { // @Sub<右辺, 結果>: メンバー sub のオーバーロードの呼び出しとして調べる
+            if (recView(a)?.def?.ancestors()?.any { trait in it.node?.operators.orEmpty() } != true) return null
+            val member = Operators.MEMBERS.getValue(trait)
+            val rec = recView(a)!!
+            val (owner, overload) = rec.def.findMember(member)?.takeIf { it.second.overload } ?: return TDyn
+            fun typed(t: Ty, at: INode) = TypedNode(t).also { it.pos = at.pos }
+            val target = NodeMember(typed(a, n.left), member).also { it.pos = n.pos }
+            val f = overloadCall(NodeCall(target, listOf(typed(b, n.right))).also { it.pos = n.pos }, overload, TEnv(null), op)
+            if (prune(f) is TDyn) return TDyn
+            // 型の本体の T は、左辺の値の型引数にする
+            val (left, result) = asFun(subst(f, owner.params.zip(upcast(rec, owner).args).toMap()), n)
+            assign(a, left, n.left, "$op の左辺")
+            return result
+        }
         if (recView(b) == null) return null
         assign(b, self, n.right, "$op の右辺")
         return self
@@ -1975,6 +1995,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (n.viaSuper) return superDollar(n, env)
         val target = n.target ?: return TDyn // self も it もない $x（実行時のエラー）
         val t = prune(inferTarget(target, env))
+        if (n.name == CakeCheck.CARET) { caretTypes += selfOr(t, target); return TDyn }
         if (t is TDyn || t is TFun) return TDyn
         // T? と Result<T> に共通のメンバー（trait Box）
         builtinBox(t)?.let { b ->
@@ -2063,6 +2084,120 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (t is TCon || t is TJava || javaReceiverClass(t, n.name) != null) return TDyn // Java のメソッド（型が決まらないもの）
         if (unsure(t)) known()
         err(n, "${showTy(t)} に ${n.name} はありません")
+    }
+
+    // ---------- エディタのためのもの（CakeCheck）----------
+
+    /** CakeCheck.CARET という名前を付けた $ の、左辺の型 */
+    private val caretTypes = ArrayList<Ty>()
+
+    /** 型の本体の、注釈のない self は、その型とみなす */
+    private fun selfOr(t: Ty, n: INode): Ty = currentSelf?.takeIf { (prune(t) is TMeta || prune(t) is TDyn) && n is NodeVar && n.name == "self" }?.let { it.valueTy(it.params) } ?: t
+
+    /** キャレットの前の値のメンバー。型が分からなければ null */
+    fun caretMembers(): List<CakeCheck.Member>? {
+        val ts = caretTypes.map { prune(it) }.filter { it !is TDyn && it !is TMeta && it !is TBroken && it !is TFun }.distinct()
+        if (ts.isEmpty()) return null
+        return ts.flatMap { membersOf(it) }.distinctBy { it.name }
+    }
+
+    /** 型 t の値に $ で付けられる名前。型は、実際に付けてみて調べる */
+    private fun membersOf(t: Ty): List<CakeCheck.Member> {
+        val found = LinkedHashMap<String, CakeCheck.Member>()
+        fun add(names: Iterable<String>, owner: String, field: Boolean = false) {
+            for (name in names) if (name !in found && (name[0].isLetter() || name[0] == '_')) {
+                val ty = probe { try { dollar(NodeDollar(TypedNode(t), name), root) } catch (_: RuntimeException) { TDyn } } ?: continue
+                // 型引数の決まらないものは、宣言に書いた名前で出す
+                val b = if ("?" in showTy(ty)) recView(t)?.def?.findMember(name)?.second else null
+                found[name] = CakeCheck.Member(name, showTy(b?.let { dropSelf(it.scheme.ty, maxOf(1, it.selfChain)) } ?: ty), owner, field)
+            }
+        }
+        // self を受け取るものと、値のメンバー。T.make のような関数や、中の型は除く
+        fun ns(ns: NsInfo?, property: (String) -> Boolean = { false }) =
+            ns?.members?.filter { (k, b) -> property(k) || b.selfChain > 0 || takesSelf(b.scheme.ty, t) }?.keys?.toList().orEmpty()
+
+        if (builtinBox(t) != null) add(listOf("get", "unwrap", "map"), showTy(t))
+        recView(t)?.let { r ->
+            if (t is TRec) add(r.def.fields.map { it.first }, r.def.name, true)
+            for (d in r.def.ancestors()) add(ns(d.ns) { d.isPropertyHere(it) }, d.name)
+        }
+        if (t is TTrait) { add(t.def.abstracts.keys.toList(), t.def.name); add(ns(t.def.ns), t.def.name) }
+        if (seqElem(t) != null) {
+            add(ns(builtinNs["Seq"]), "Seq")
+            add(SeqOps.table.keys, "Seq")
+            add(runtimeNames(seq(TDyn)), "Seq")
+        } else if (t is TCon || t is TJava) {
+            add(ns(nsOfInstance(t)), showTy(t))
+            if (isCon(t, "String")) add(listOf("chars", "splitBy", "padStart", "padEnd", "replaceAll"), "String")
+            add(runtimeNames(t), showTy(t))
+        }
+        val classes = when (t) {
+            is TCon -> if (t.name == "Seq" || t.name == "Unit") emptyList() else listOfNotNull(classOfStatic(t))
+            is TJava -> listOf(t.clazz)
+            else -> recView(t)?.def?.javaSupers().orEmpty()
+        }
+        for (c in classes) for ((name, ms) in c.methods.filter { !Modifier.isStatic(it.modifiers) && !it.isBridge && !it.isSynthetic }.groupBy { it.name }.toSortedMap()) {
+            if (name in found || name in HIDDEN_METHODS) continue
+            val m = ms.minBy { it.parameterCount }
+            val ps = m.parameterTypes.map { showTy(javaTy(it)) }
+            found[name] = CakeCheck.Member(name, (ps + showTy(returnTy(m))).joinToString(" -> ") + if (ms.size > 1) " など" else "", c.simpleName, false)
+        }
+        return found.values.toList()
+    }
+
+    /** t の値を受け取れる所のある関数か（let isOpen@Self -> Bool: match { … } のように、self という名前のないもの）*/
+    private fun takesSelf(f: Ty, t: Ty): Boolean {
+        var x = prune(f)
+        while (x is TFun) {
+            val p = prune(x.p)
+            if (p is TRec && p.def === recView(t)?.def || p is TEnum && t is TEnum && p.def === t.def || p is TTrait && t is TTrait && p.def === t.def) return true
+            x = prune(x.r)
+        }
+        return false
+    }
+
+    private fun dropSelf(t: Ty, k: Int): Ty = (prune(t) as? TFun)?.let { if (k <= 1) it.r else TFun(it.p, dropSelf(it.r, k - 1)) } ?: t
+
+    /** Kotlin や標準ライブラリが、実行時の型に付けた名前 */
+    private fun runtimeNames(t: Ty): List<String> {
+        val r = rt ?: return emptyList()
+        val x = prune(t)
+        val ns = when {
+            x is TCon && x.name == "Seq" -> CakeSeq.Type.namespace(r)
+            x is TCon -> r.classNamespace(BUILTIN_CLASS[x.name] ?: return emptyList())
+            x is TJava -> r.classNamespace(x.clazz)
+            else -> return emptyList()
+        }
+        try { ns.find(r, CakeCheck.CARET) } catch (_: Exception) {} // まだ読み込んでいない本体を読み込む
+        return ns.scope.localNames().filter { it != "Self" }
+    }
+
+    /**
+     * (line, col) にある名前 name の型。$name と .name は、記号の位置で探す。
+     * 関数 { x, y | … } の位置なら、param 番目（0 から）の引数の型
+     */
+    fun typeAt(file: String, line: Int, col: Int, name: String, param: Int): String? {
+        val at = SourcePos(file, line, col)
+        var found: Ty? = null
+        for ((n, t) in nodeTypes) {
+            if (n.pos != at) continue
+            val hit = when (n) {
+                is NodeVar -> param < 0 && n.name == name
+                is NodeDollar -> param < 0 && n.name == name
+                is NodeMember -> param < 0 && n.name == name
+                is NodeVarDecl -> param < 0 && n.name == name
+                is NodeFunction -> param >= 0
+                else -> false
+            }
+            if (!hit) continue
+            found = if (n is NodeVarDecl) declTypes[n] ?: t else t
+            if (prune(found) !is TDyn) break
+        }
+        if (param >= 0) {
+            repeat(param) { found = (found?.let { prune(it) } as? TFun)?.r }
+            found = (found?.let { prune(it) } as? TFun)?.p
+        }
+        return found?.let { prune(it) }?.takeIf { it !is TBroken && it !is TMeta }?.let { showTy(it) }
     }
 
     /** super$m: 囲んでいる型の親のメンバーか、親の Java のメソッド（どちらも、上書きする前のもの）*/
@@ -2200,7 +2335,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         return broken()
     }
 
+    /** 型の分かっている値。演算子を、メンバーの呼び出しに直して調べるときに使う */
+    private class TypedNode(val type: Ty) : INode {
+        override fun eval(runtime: CakeRuntime): Any = throw IllegalStateException()
+    }
+
     private fun inferRaw(n: INode, env: TEnv): Ty = when (n) {
+        is TypedNode -> n.type
         is NodeConst -> when (n.value) {
             is Int -> INT
             is Double -> DOUBLE
@@ -2286,6 +2427,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeDollarSubject -> {
             // $x の左辺: self に x があれば self、なければ it（静的に決まらなければ実行時に）
             val st = infer(n.self, env)
+            if (n.name == CakeCheck.CARET) { caretTypes += selfOr(st, n.self); return infer(n.it, env) }
             when (staticHasMember(st, n.name)) {
                 true -> { subjectChoice[n] = 0; st }
                 false -> { subjectChoice[n] = 1; infer(n.it, env) }
@@ -2325,7 +2467,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             val cand = b.cands.firstOrNull { it.decl === n } ?: OverloadCand(n, key, null).also { b.cands += it }
             val declared = cand.scheme ?: n.typeAnn?.let { declScheme(n, env) }
             if (declared != null) {
-                val t = instantiate(declared)
+                val t = instantiate(declared).let { d -> if (n.operator == null) d else subst(d, currentSelf?.params.orEmpty().associateWith { TDyn }) }
                 checkAssign(n.init, t, env, n.name, Conv.WIDEN)
                 cand.scheme = declared
             } else {
@@ -3402,3 +3544,6 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         else -> if (c == Void.TYPE) UNIT else TJava(c)
     }
 }
+
+/** どの値にもあり、補完に出しても役に立たない Java のメソッド */
+private val HIDDEN_METHODS = setOf("wait", "notify", "notifyAll", "getClass", "finalize", "describeConstable", "resolveConstantDesc", "cakeField")

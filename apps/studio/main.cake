@@ -12,6 +12,7 @@
 use `swing`
 use `panes`
 use `icon`
+use `file`
 use java.awt.image.BufferedImage
 use javax.swing.JTextPane
 use org.crpth.cake.CakeSession
@@ -126,7 +127,7 @@ let openFile: { u |
     (unit ~ canDiscard) ~ if {
         ("Cake のソース", "cake") ~ dialogs$chooseOpen ~ match {
             Value[p] => {
-                let raw: p ~ IO.readText
+                let raw: (p ~ Path)$read$get
                 crlf: "\r\n" ~ raw$contains
                 let text: ("\r\n", "\n") ~ raw$replaceAll
                 text ~ editor$load
@@ -143,7 +144,7 @@ let saveFile: { u |
     target ~ match {
         Value[p] => {
             let text: editor$text
-            (p, crlf ~ if { ("\n", "\r\n") ~ text$replaceAll } { text }) ~ IO.writeText
+            ((crlf ~ if { ("\n", "\r\n") ~ text$replaceAll } { text }) ~ (p ~ Path)$write)$get
             (p, text) ~ useFile
         }
         Null => unit

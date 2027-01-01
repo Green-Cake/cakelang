@@ -25,6 +25,9 @@ class NodeVarDecl(
     val literal: Boolean = init is NodeFunction || init is NodeMatch,
 ) : INode {
 
+    /** @Sub<R, V> { impl let sub: … } から作ったものなら、その trait の名前 */
+    var operator: String? = null
+
     var init: INode = if (typeAnn == null) init else passTypes(init, typeAnn)
         private set
 

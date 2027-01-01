@@ -21,13 +21,20 @@ class CakeProblems : ExternalAnnotator<CakeProblems.Source, List<CakeCheck.Probl
     class Source(val text: String, val name: String, val dir: File, val unsaved: Map<String, String>)
 
     override fun collectInformation(file: PsiFile): Source? {
-        val f = file.originalFile.virtualFile ?: return null
-        val dir = f.parent?.takeIf { f.isInLocalFileSystem } ?: return null
-        val documents = FileDocumentManager.getInstance()
-        val unsaved = documents.unsavedDocuments.mapNotNull { d ->
-            documents.getFile(d)?.takeIf { it.extension == "cake" && it.isInLocalFileSystem && it != f }?.let { File(it.path).canonicalPath to d.text }
-        }.toMap()
-        return Source(file.text, f.name, File(dir.path), unsaved)
+        return source(file, file.text)
+    }
+
+    companion object {
+        /** file の中身が text だとして調べるためのもの。ディスクにないファイルなら null */
+        fun source(file: PsiFile, text: String): Source? {
+            val f = file.originalFile.virtualFile ?: return null
+            val dir = f.parent?.takeIf { f.isInLocalFileSystem } ?: return null
+            val documents = FileDocumentManager.getInstance()
+            val unsaved = documents.unsavedDocuments.mapNotNull { d ->
+                documents.getFile(d)?.takeIf { it.extension == "cake" && it.isInLocalFileSystem && it != f }?.let { File(it.path).canonicalPath to d.text }
+            }.toMap()
+            return Source(text, f.name, File(dir.path), unsaved)
+        }
     }
 
     // 構文木に括弧の過不足があっても調べる（既定では、エラーがあると呼ばれない）

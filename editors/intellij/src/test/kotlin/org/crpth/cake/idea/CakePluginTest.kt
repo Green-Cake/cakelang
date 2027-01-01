@@ -94,6 +94,52 @@ class CakePluginTest : BasePlatformTestCase() {
         assertEquals("let total: 1\ntotal", complete("let total: 1\ntot<caret>").single())
     }
 
+    /** ディスクにある main.cake として開く（型を調べるのは、ディスクにあるファイルだけ）*/
+    private fun openReal(text: String) {
+        val f = File(FileUtil.createTempDirectory("cake", null), "main.cake").also { it.writeText(text.replace("<caret>", "")) }
+        myFixture.configureFromExistingVirtualFile(com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshAndFindFileByIoFile(f)!!)
+        myFixture.editor.caretModel.moveToOffset(text.indexOf("<caret>"))
+    }
+
+    private fun completeReal(text: String): List<String> {
+        openReal(text)
+        myFixture.completeBasic()
+        return myFixture.lookupElementStrings ?: listOf(myFixture.editor.document.text)
+    }
+
+    fun testTypedCompletion() {
+        val p = "let P: [name@String, age@Int] {\n    let older@Int -> Self -> Int: { n, self | \$age + n }\n    let make: { u | (\"\", 0) ~ Self }\n}\nlet Q: [other@Int]\nlet p: (\"a\", 1) ~ P\n"
+        // 左の値の型のメンバーだけが、フィールドから順に出る
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>"))
+        assertEquals(p + "p\$age ~ outln", completeReal(p + "p\$ag<caret> ~ outln").single())
+        // 構文エラーのある、書きかけの所
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "#(p) ~ for { x@P | (x$<caret>"))
+        // $ だけなら self のメンバー
+        assertEquals(listOf("a", "k"), completeReal("let R: [a@Int] {\n    let m: { self | $<caret> }\n    let k: { self | 1 }\n}").filter { it.length == 1 && it != "m" })
+        completeReal("#(1, 2)$<caret>").let { assertTrue("$it", "size" in it && "map" in it && "name" !in it) }
+        completeReal("\"a\"$<caret>").let { assertTrue("$it", "length" in it && "splitBy" in it && "wait" !in it) }
+        // 型が分からなければ、名前だけで探す
+        completeReal(p + "let f: { x | x$<caret> }").let { assertTrue("$it", "age" in it && "other" in it) }
+    }
+
+    private fun doc(text: String): String? {
+        openReal(text)
+        val leaf = myFixture.file.findElementAt(myFixture.caretOffset)
+        val provider = CakeDocumentation()
+        return provider.generateDoc(provider.getCustomDocumentationElement(myFixture.editor, myFixture.file, leaf, myFixture.caretOffset), leaf)
+    }
+
+    fun testTypeHint() {
+        val f = "// 2 倍にする\nlet twice@Int -> Int: { n | n * 2 }\nlet g: { a@Int, b@String | a + b\$length }\n"
+        doc(f + "3 ~ <caret>twice").let { assertTrue(it, "twice: Int -&gt; Int" in it!! && "2 倍にする" in it && "main.cake" in it) }
+        assertTrue(doc(f + "let <caret>x: 3 ~ twice")!!.contains("x: Int"))
+        assertTrue(doc(f.replace("a@Int, b@", "a@Int, <caret>b@"))!!.contains("b: String"))
+        assertTrue(doc(f.replace("| a +", "| <caret>a +"))!!.contains("a: Int"))
+        assertTrue(doc(f.replace("\$length", "\$<caret>length"))!!.contains("length: Int"))
+        assertTrue(doc("#(1, 2)\$<caret>map { x | x * 2.0 }")!!.contains("map: "))
+        assertNull(doc("<caret>nope ~ outln"))
+    }
+
     private fun check(text: String) = CakeCheck.check(text, "main.cake", repository.resolve("cake-tests")).map { "${it.line}:${it.column}:${it.warning}:${it.message}" }
 
     fun testCheck() {

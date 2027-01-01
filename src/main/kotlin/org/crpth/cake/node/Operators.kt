@@ -8,6 +8,7 @@ import org.crpth.cake.func.CakeFunction
  * 型検査（CakeTypeChecker.operator）と同じ順に調べること。
  *
  *   a + b → Add（b ~ a$add）      a - b → Sub    a * b → Mul    a / b → Div
+ *     右辺や結果の型が違うときは @Sub<右辺, 結果>。メンバー sub のオーバーロードになり、右辺の値の型で選ぶ
  *   -a    → Neg（a$neg）
  *   a = b → Eq（b ~ a$eq。なければフィールドどうしを比べる）。Java の equals にもなる
  *   hashCode → Hash（a$hash）
@@ -55,8 +56,16 @@ object Operators {
         if (op == "/" && r is Number && implements(l, "Scale")) return call(l, "unscale", r.toDouble())
         val trait = BINARY[op]
         if (trait != null && l is CakeObject && r is CakeObject && implements(l, trait)) return call(l, MEMBERS[trait]!!, r)
+        if (trait != null && l is CakeObject && mixed(l, trait)) {
+            val member = MEMBERS[trait]!!
+            val f = resolveMember(l.type.runtime!!, l.type, member, null) as CakeFunction
+            return org.crpth.cake.func.BoundSelf(f, 1, l).run(r)
+        }
         throw RuntimeException("$op に使えない値です: $l と $r")
     }
+
+    /** 値 v の型の本体に @Sub<R, V> { … } のように書いてあるか */
+    private fun mixed(v: CakeObject, trait: String): Boolean = v.type.ancestors().any { trait in it.source?.operators.orEmpty() }
 
     /** Eq を実装した型の値 l と、r が等しいか。実装していなければ null */
     fun equal(l: Any, r: Any?): Boolean? =

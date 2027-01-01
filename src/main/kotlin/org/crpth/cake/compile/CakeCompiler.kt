@@ -1466,7 +1466,7 @@ object CakeCompiler {
                     c.labelBinding(end)
                 }
                 st(n).num || st(n) == ST.CHAR -> { prim(n, st(n)); box(st(n)) }
-                st(n) == ST.STRING && n is NodePlus -> {
+                st(n) == ST.STRING && n is NodePlus && (st(n.left) == ST.STRING || st(n.right) == ST.STRING) -> {
                     expr(n.left)
                     c.invokestatic(CD_String, "valueOf", MT_STR_OF)
                     expr(n.right)

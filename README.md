@@ -81,7 +81,7 @@ sh gradlew -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
 
 ### エディタ
 
-IntelliJ IDEA など、JetBrains の IDE で使える[プラグイン](editors/intellij)があります。色付け、書いている途中の型エラーの表示、実行、宣言への移動、補完ができます。
+IntelliJ IDEA など、JetBrains の IDE で使える[プラグイン](editors/intellij)があります。色付け、書いている途中の型エラーの表示、実行、宣言への移動、型を見た補完、型の表示ができます。
 
 ## 5 分で見る Cake
 
@@ -275,7 +275,7 @@ Cake のすべての文法を、同じことをする Java のコードと並べ
 | [9. 型](docs/guide/09-types.md) | 型の書き方、推論、型引数、動的な型、`is` |
 | [10. モジュールと Java](docs/guide/10-modules-and-java.md) | `namespace`、`use`、Java との行き来 |
 | [11. 文法の一覧](docs/guide/11-syntax.md) | 全構文の早見表、Java にあって Cake にないもの |
-| [12. 文字列、JSON、通信](docs/guide/12-libraries.md) | `text`、`json`、`http` の使い方 |
+| [12. 文字列、JSON、通信、ファイル、日時](docs/guide/12-libraries.md) | `text`、`json`、`http`、`file`、`time` の使い方 |
 
 ## 標準ライブラリ
 
@@ -289,6 +289,8 @@ Cake のすべての文法を、同じことをする Java のコードと並べ
 | `text` | 文字列の分割と桁そろえ、数の書式、表、正規表現 |
 | `json` | JSON の読み書き、レコードとの変換 |
 | `http` | HTTP の通信（送るほう） |
+| `file` | ファイルとフォルダーの読み書き、一覧 |
+| `time` | 日付と時刻、その計算 |
 | `dataframe` | 表形式のデータ、CSV の読み込み |
 | `chart` | グラフの描画 |
 | `stats` | 統計量、確率分布、単回帰と重回帰 |

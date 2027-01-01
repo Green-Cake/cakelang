@@ -176,6 +176,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                 fail("予期しない文字 '$n'")
         }
         ordered(list)?.let { list += it }
+        checkOperators(list)
         return NodeBlock(list)
     }
 
@@ -760,6 +761,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     private fun implBlock(): INode {
         pos++ // '@'
         skipWs()
+        val at = pos
         val (trait, args) = traitRef()
         if (trait is NodeVar && trait.name in Operators.MEMBERS && blocks.none { trait.name in it.names.declared || trait.name in it.used }) usesOperators = true
         if (trait is NodeVar) usesBox(trait.name)
@@ -771,7 +773,38 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         inTrait = false
         inImpl = true
         val body = try { namespaceBody() } finally { inTrait = savedTrait; inImpl = savedImpl }
+        if (trait is NodeVar && args.isNotEmpty() && trait.name in Operators.BINARY.values && blocks.none { trait.name in it.names.declared || trait.name in it.used })
+            return mixedOperator(trait.name, at, args, body)
         return NodeImpl(trait, body, args)
+    }
+
+    /**
+     * @Sub<R, V> { impl let sub: … }（右辺の型が R で、結果の型が V の演算）:
+     * let sub<R>@R -> Self -> V: … というオーバーロードにする。R を変えて、いくつでも書ける
+     */
+    private fun mixedOperator(trait: String, at: Int, args: List<TypeExpr>, body: NodeBlock): INode {
+        val member = Operators.MEMBERS.getValue(trait)
+        val end = pos
+        fun bad(message: String): Nothing { pos = at; fail(message) }
+        if (args.size != 2) bad("@$trait の型引数は、右辺の型と結果の型の 2 つです（@$trait<右辺, 結果>）")
+        if (trait == "Add" && args[0].toString() == "String") bad("文字列との + は、いつも文字列の連結になるので、@Add<String, …> は書けません")
+        val d = body.children.singleOrNull() as? NodeVarDecl
+        if (d == null || !d.impl || d.name != member) bad("@$trait<…> の { } には、impl let $member: … を 1 つだけ書きます")
+        pos = at
+        identifier()
+        skipWs()
+        val right = typeArgs()!!.first()
+        pos = end
+        val self = TypeExpr.Name(listOf("Self"), emptyList(), false, d.pos)
+        return NodeVarDecl(member, false, listOf(right), d.init, d.typeAnn ?: TypeExpr.Fn(args[0], TypeExpr.Fn(self, args[1], d.pos), d.pos))
+            .also { it.pos = d.pos; it.operator = trait }
+    }
+
+    /** @Sub と @Sub<R, V> を、同じ型に書いていないか */
+    private fun checkOperators(list: List<INode>) {
+        val mixed = list.mapNotNull { (it as? NodeVarDecl)?.operator }.toSet()
+        for (n in list) if (n is NodeImpl) (n.trait as? NodeVar)?.name?.takeIf { it in mixed }
+            ?.let { throw CakeError("パースエラー: @$it と @$it<…> は一緒に書けません。@$it の方も @$it<Self, Self> と書いてください", n.pos) }
     }
 
     /** 本体に @Ord があれば、Java の Comparable の実装（自分で書いていれば足さない）*/

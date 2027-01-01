@@ -2,6 +2,7 @@ use `list`
 use `chart`
 use `stats`
 use `text`
+use `file`
 
 // 表。titles は列名の Seq、rows は行（セルの Seq）の Seq。
 // メソッドは df$name で呼ぶ。新しい表を返すもの（where、sortBy など）は元の表を変えない。
@@ -227,7 +228,7 @@ let DataFrame: [titles@Seq<String>, rows@Seq<Seq>] {
     }
 
     let writeCsv: { path, self |
-        (path, $toCsv) ~ IO.writeLines
+        ($toCsv ~ (path ~ Path)$writeLines)$get
         self
     }
 

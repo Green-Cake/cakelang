@@ -6,6 +6,9 @@
 //   }
 //   ((1.0, 2.0) ~ Vec) + ((3.0, 4.0) ~ Vec)
 
+// 右辺や結果が自分と違う型なら、@Add<右辺, 結果> と書く（Add、Sub、Mul、Div。右辺の型を変えて、いくつでも書ける）
+//   @Sub<Period, Self> { impl let sub: { p, self | … } }      date - period
+//   @Sub<Self, Period> { impl let sub: { o, self | … } }      date - date
 let Add: trait { let add@Self -> Self -> Self }      // a + b は b ~ a$add
 let Sub: trait { let sub@Self -> Self -> Self }      // a - b
 let Mul: trait { let mul@Self -> Self -> Self }      // a * b

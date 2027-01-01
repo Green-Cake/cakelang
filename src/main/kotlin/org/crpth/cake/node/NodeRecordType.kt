@@ -26,6 +26,9 @@ class NodeRecordType(
     /** 本体で trait Box を実装しているか（本体をコンパイル済みのものに差し替えるときは、元のものを写す）*/
     var boxes: Boolean = (body as? NodeBlock)?.children.orEmpty().any { it is NodeImpl && (it.trait as? NodeVar)?.name == Boxes.TRAIT }
 
+    /** 本体に @Sub<R, V> { … } のように書いた演算子の trait の名前（boxes と同じく、差し替えるときは写す）*/
+    var operators: Set<String> = (body as? NodeBlock)?.children.orEmpty().mapNotNull { (it as? NodeVarDecl)?.operator }.toSet()
+
     override fun eval(runtime: CakeRuntime): Any = make(runtime, null)
 
     private fun make(runtime: CakeRuntime, enumBase: CakeTypeObject?): CakeTypeObject {

@@ -263,6 +263,32 @@ v / 2 ~ outln
 - これらの trait は、`@Add` などと書くだけで自動で読み込まれます。
 - 新しい記号の演算子は作れません。
 
+### 違う型どうしの計算
+
+右辺や結果が自分と違う型のときは、`@Add<右辺の型, 結果の型>` と書きます。`Add`、`Sub`、`Mul`、`Div` で使え、右辺の型を変えていくつでも書けます。
+
+```cake
+let Days: [n@Int]
+let Day: [number@Int] {
+    @Add<Days, Self> { impl let add: { d, self | ($number + d$n) ~ Self } }
+    @Sub<Days, Self> { impl let sub: { d, self | ($number - d$n) ~ Self } }
+    @Sub<Self, Days> { impl let sub: { o, self | ($number - o$number) ~ Days } }
+}
+
+let a: 10 ~ Day
+let b: a + (3 ~ Days)
+b ~ outln
+// => Day(number=13)
+b - a ~ outln
+// => Days(n=3)
+```
+
+- 使うものは、右辺の型で選びます。書いていない型なら型エラーです。`Double` と書いた所に `Int` の値は渡せません。
+- 左辺が自分の型のときだけ使えます（`a + 3` を決めても、`3 + a` は使えません）。
+- 普通の `@Sub` と `@Sub<…>` は、同じ型に一緒には書けません。自分どうしの引き算も `@Sub<Self, Self>` と書きます。
+- `@Add<String, …>` は書けません。文字列との `+` は、いつも連結です。
+- 型としては使えません。`{ x@Sub<Days, Day> | … }` のような引数は書けません。
+
 ### 大小の比較
 
 `@Ord` の `compare` は、Java の `compareTo` と同じ決まりです。`self` のほうが小さければ負の数、同じなら 0、大きければ正の数を返します。

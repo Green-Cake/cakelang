@@ -12,6 +12,7 @@ const EXAMPLES = [
   ['dict', '表と集合（Dict と Set）'],
   ['json', 'JSON'],
   ['traits', 'trait と演算子'],
+  ['time', '日付と時刻'],
   ['matrices', '行列'],
   ['pi', '乱数で円周率'],
   ['typeerror', '型エラー'],

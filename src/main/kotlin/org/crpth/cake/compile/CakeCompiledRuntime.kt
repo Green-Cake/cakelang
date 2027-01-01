@@ -1019,10 +1019,10 @@ object CakeLinker {
                     NodeNamespace(n.name, CompiledNode(UnitRef { entry.unit(i) })).also { it.pos = n.pos }
                 is NodeRecordType -> if (n.body == null && n.parent == null) null else
                     NodeRecordType(n.fields, CompiledNode(if (n.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(i) }),
-                        n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos; it.boxes = n.boxes }
+                        n.impls, n.implArgs, n.parent?.compiled()).also { it.pos = n.pos; it.boxes = n.boxes; it.operators = n.operators }
                 is NodeEnum -> n.compiled { r -> // バリアントと共通のメンバーの本体は、コンパイル済みのものにする
                     if (r.body == null && n.base == null) r
-                    else NodeRecordType(r.fields, CompiledNode(if (r.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(p.index[r]!!) }), r.impls, r.implArgs).also { it.pos = r.pos; it.boxes = r.boxes }
+                    else NodeRecordType(r.fields, CompiledNode(if (r.body == null) UnitRef { CompiledUnit { Unit } } else UnitRef { entry.unit(p.index[r]!!) }), r.impls, r.implArgs).also { it.pos = r.pos; it.boxes = r.boxes; it.operators = r.operators }
                 }
                 is NodeTrait ->
                     NodeTrait(n.abstracts, CompiledNode(UnitRef { entry.unit(i) }), n.defaultNames, n.typeParams).also { it.operators = n.operators; it.box = n.box }.also { it.pos = n.pos }

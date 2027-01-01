@@ -31,6 +31,7 @@ import java.util.IdentityHashMap
 //     そのため xs ~ map { x | … } の x は、xs の要素の型になる。
 //   ・Int を Double の場所に置けるのは、宣言・代入・レコードのコンストラクタだけ
 //     （実行時に値を変換する場所だけ）。
+//   ・エラーがあっても、最後まで検査して、まとめて知らせる。エラーのあった式の型は TBroken になる。
 //   ・Dyn はどの型とも合う（検査は実行時にまかせる）。Java のメソッドは、
 //     <型> を明示しない限り Dyn になる。
 // ============================================================
@@ -70,6 +71,9 @@ class TRecordDef(val name: String) {
     val blockTraits = ArrayList<TTraitDef>()
     /** 実装した trait の型引数（@Box<Int> の Int。省略すると Dyn）。params を含んでよい */
     val traitArgs = HashMap<TTraitDef, List<Ty>>()
+    /** 親や trait の所にエラーがあった。足りないメンバーなどのエラーは、そのせいかもしれないので出さない */
+    var incomplete = false
+    fun unsure(): Boolean = ancestors().any { it.incomplete }
     fun fieldsFor(t: TTraitDef): Set<String> = fieldImpls.filter { it.first === t }.map { it.second }.toSet()
 
     // ---- 継承（let T: [...] <- U[...]）----
@@ -139,7 +143,13 @@ class TRec(val def: TRecordDef, val args: List<Ty>) : Ty()
 class TJava(val clazz: Class<*>) : Ty()
 class TTypeValue(val of: TypeEntity) : Ty()
 class TNs(val ns: NsInfo) : Ty()
-object TDyn : Ty()
+/** 検査しない型。TBroken も is TDyn になる */
+open class TDyn private constructor() : Ty() {
+    companion object : TDyn()
+    /** エラーのあった式の型。どの型とも合うので、1 つの間違いから関係のないエラーが続かない */
+    object Broken : TDyn()
+}
+typealias TBroken = TDyn.Broken
 
 sealed class TypeEntity {
     class Builtin(val name: String) : TypeEntity()
@@ -281,7 +291,7 @@ fun showTy(t0: Ty): String = when (val t = prune(t0)) {
         is TypeEntity.Enum -> e.def.name
     }
     is TNs -> "namespace ${t.ns.name}"
-    TDyn -> "Dyn"
+    is TDyn -> "Dyn"
 }
 
 private fun isCon(t: Ty, name: String) = prune(t).let { it is TCon && it.name == name }
@@ -344,6 +354,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     /** ユーザーのノード（#( ) や # など）の型規則 */
     companion object {
+        /** もう知らせたエラーのせいで、検査を続けられないことを表す */
+        private val KNOWN = CakeError("型エラー", null)
         val rules = HashMap<Class<*>, (INode, CakeTypeChecker, TEnv) -> Ty>()
         inline fun <reified T : INode> rule(noinline f: (T, CakeTypeChecker, TEnv) -> Ty) {
             @Suppress("UNCHECKED_CAST")
@@ -463,7 +475,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         assign(a, e, n, what)
     }
 
-    private fun fitsElem(actual: Ty, e: Ty, n: INode?): Boolean = try { assignElem(actual, e, n, "要素"); true } catch (_: CakeError) { false }
+    private fun fitsElem(actual: Ty, e: Ty, n: INode?): Boolean = probe { assignElem(actual, e, n, "要素") } != null
 
     /** namespace Seq に、プログラムが自分で書いたメンバーか（組み込みのものより優先する）*/
     private fun ownSeqMember(name: String) = builtinNs["Seq"]?.members?.containsKey(name) == true
@@ -636,6 +648,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** ファイルの直下で宣言した名前（Java への書き出しで使う）*/
     fun global(name: String): Binding? = root.vars[name]
 
+    /** プログラム全体を検査する。エラーがあっても最後まで調べ、見つかったものをまとめて投げる（CakeError.all）*/
     fun check(p: ProgramAst) {
         // Maybe を使う組み込みの型は、Maybe の定義ができてから決める
         if (BuiltinResult.NAME in root.vars) resultDef
@@ -648,16 +661,76 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             else -> {}
         }
         checkBlock(p.files[0].ast.children, root)
+        if (errors.isNotEmpty()) {
+            val files = errors.map { it.trace.firstOrNull()?.file }.distinct()
+            val sorted = errors.sortedWith(compareBy({ files.indexOf(it.trace.firstOrNull()?.file) }, { it.trace.firstOrNull()?.line ?: 0 }, { it.trace.firstOrNull()?.col ?: 0 }))
+            throw sorted[0].also { it.others += sorted.drop(1) }
+        }
         dollarMembers.entries.removeIf { (n, m) -> m.decl in overridden && !(n as NodeDollar).viaSuper }
     }
 
     // ---------- エラー ----------
+    // err は投げ、infer などの区切りで受け止めて記録し、その式を TBroken として続ける
+
+    private val errors = ArrayList<CakeError>()
+    private val reported = HashSet<Pair<SourcePos?, String>>() // 同じ式を 2 度調べることがあるので、同じエラーは 1 度だけ
+    /** 0 でなければ、試しに調べている（エラーを記録せずに投げる）*/
+    private var probing = 0
+    /** TBroken が出てきた回数。Dyn になった式が、エラーのせいかどうかを見分ける */
+    private var brokenSeen = 0
+
+    private fun broken(): Ty { brokenSeen++; return TBroken }
+
+    private fun report(e: CakeError) {
+        if (probing > 0) throw e
+        brokenSeen++
+        if (e !== KNOWN && reported.add(e.trace.firstOrNull() to e.reason)) errors += e
+    }
+
+    /** もう知らせたエラーのせいで進めない */
+    private fun known(): Nothing = throw KNOWN
+
+    /** エラーを記録して、続ける。エラーがあれば false */
+    private inline fun soft(body: () -> Unit): Boolean = try { body(); true } catch (e: CakeError) { report(e); false }
+
+    /** エラーになるかを試す。エラーなら null */
+    private inline fun <T : Any> probe(body: () -> T?): T? {
+        probing++
+        return try { body() } catch (_: CakeError) { null } finally { probing-- }
+    }
+
+    /** 親や trait の所にエラーのある型の値。できるはずのことができなくても、そのせいかもしれない */
+    private fun unsure(t: Ty): Boolean = recView(t)?.def?.unsure() == true || enumView(t)?.def?.base?.incomplete == true
+
+    private fun brokenBinding() = Binding(Scheme(emptyList(), TBroken), true)
+
+    /** エラーになった宣言 n の名前を、使ってもエラーにならないものとして置く */
+    private fun patch(n: INode, env: TEnv) {
+        fun put(name: String) { if (name.isNotEmpty() && name != "_") env.vars.putIfAbsent(name, brokenBinding()) }
+        when (n) {
+            is NodeVarDecl -> if (n.typeArgs.isNotEmpty()) {
+                val b = env.vars.getOrPut(n.name) { Binding(Scheme(emptyList(), TDyn), false, overload = true) }
+                if (b.overload && b.cands.none { it.decl === n }) b.cands += OverloadCand(n, n.typeArgs.map { TBroken }, null)
+            } else {
+                if (env.vars[n.name]?.let { it.forward && it.decl === n } == true) env.vars.remove(n.name)
+                put(n.name)
+            }
+            is NodeDestructure -> n.names.forEach { put(it.removePrefix("_")) }
+            is NodePatternDecl -> n.pattern.names().forEach(::put)
+            else -> {}
+        }
+    }
 
     private fun err(n: INode?, msg: String): Nothing = throw CakeError("型エラー: $msg", n?.pos)
     private fun errAt(pos: SourcePos?, msg: String): Nothing = throw CakeError("型エラー: $msg", pos)
 
     private fun expect(actual: Ty, expected: Ty, n: INode?, what: String = "") {
+        soft { mustFit(actual, expected, n, what) }
+    }
+
+    private fun mustFit(actual: Ty, expected: Ty, n: INode?, what: String) {
         if (!unify(actual, expected)) {
+            if (unsure(actual) || unsure(expected)) known()
             err(n, (if (what.isEmpty()) "" else "$what: ") + "型が合いません（期待: ${showTy(expected)}、実際: ${showTy(actual)}）" +
                 if (isResult(actual) && !isResult(expected)) "。Result の値は、? か match か \$get で取り出してください" else "")
         }
@@ -668,6 +741,10 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
      * 実行時に値を変換する場所では、conv に応じて数の型を変換してよい。
      */
     private fun assign(actual: Ty, expected: Ty, n: INode?, what: String = "", conv: Conv = Conv.NONE) {
+        soft { mustAssign(actual, expected, n, what, conv) }
+    }
+
+    private fun mustAssign(actual: Ty, expected: Ty, n: INode?, what: String, conv: Conv) {
         val e = prune(expected)
         if (conv != Conv.NONE) {
             val a = prune(actual)
@@ -695,6 +772,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 if (impl.args.indices.all { unify(impl.args[it], e.args[it]) }) return
                 err(n, "${what.ifEmpty { "値" }}: 型が合いません（期待: ${showTy(e)}、${a.def.name} の実装: ${showTy(impl)}）")
             }
+            if (a != null && a.def.unsure()) return
             if (a != null) err(n, "${what.ifEmpty { "値" }}: ${a.def.name} は ${e.def.name} を実装していません")
         }
         // Seq は変更できないので、要素の型が合えばよい（Seq<Circle> を Seq<Shape> の場所に渡せる）
@@ -729,7 +807,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             if (a != null && e.clazz.boxed().isAssignableFrom(a.boxed())) return
             if (conv == Conv.JAVA && a != null && JavaFunctions.accepts(e.clazz, a)) return // 関数 → Runnable など
         }
-        expect(actual, expected, n, what)
+        mustFit(actual, expected, n, what)
     }
 
     // ---------- 単一化 ----------
@@ -964,10 +1042,12 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val b = env.find(te.path[0]) ?: errAt(te.pos, "型が見つかりません: ${te.path[0]}")
         var t = prune(instantiate(b.scheme))
         for (seg in te.path.drop(1)) {
+            if (t is TBroken) break
             val ns = nsOfValue(t) ?: errAt(te.pos, "${showTy(t)} に $seg はありません")
             val m = ns.members[seg] ?: ((t as? TTypeValue)?.of as? TypeEntity.Enum)?.def?.member(seg) ?: errAt(te.pos, "${ns.name} に $seg はありません")
             t = prune(instantiate(m.scheme))
         }
+        if (t is TBroken) return broken()
         val tv = t as? TTypeValue ?: errAt(te.pos, "型ではありません: $te")
         val args = te.args.map { resolveType(it, env) }
         return when (val e = tv.of) {
@@ -1032,6 +1112,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun typeFromNode(n: INode, env: TEnv): Ty {
         if (n is NodeTypeExpr) return resolveType(n.type, env)
         val t = prune(infer(n, env))
+        if (t is TBroken) return t
         return (t as? TTypeValue)?.let { entityTy(it.of) } ?: err(n, "型ではありません: ${showTy(t)}")
     }
 
@@ -1077,9 +1158,9 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             if (c is NodeVarDecl && c.typeArgs.isNotEmpty()) {
                 val prev = env.vars[c.name]
                 if (prev != null && !prev.overload) continue // エラーは宣言のところで
-                val key = try { c.typeArgs.map { typeFromNode(it, env) } } catch (_: CakeError) { continue }
+                val key = probe { c.typeArgs.map { typeFromNode(it, env) } } ?: continue
                 val b = prev ?: Binding(Scheme(emptyList(), TDyn), false, overload = true).also { env.vars[c.name] = it }
-                b.cands += OverloadCand(c, key, c.typeAnn?.let { declScheme(c, env) })
+                b.cands += OverloadCand(c, key, c.typeAnn?.let { probe { declScheme(c, env) } })
                 continue
             }
             if (c is NodeVarDecl && c.typeAnn == null && c.typeArgs.isEmpty() && !env.vars.containsKey(c.name)) {
@@ -1088,13 +1169,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 continue
             }
             if (c !is NodeVarDecl || c.typeAnn == null) continue
-            if (env.vars.containsKey(c.name)) err(c, "${c.name} は既に宣言されています")
-            val s = try { declScheme(c, env) } catch (_: CakeError) {
+            if (env.vars.containsKey(c.name)) { soft { err(c, "${c.name} は既に宣言されています") }; continue }
+            val s = probe { declScheme(c, env) } ?: run {
                 // 型注釈に、このブロックで後から定義する型（レコードや trait）が出てくる: その型が決まるまでは Dyn にしておく
                 env.vars[c.name] = Binding(Scheme(emptyList(), TDyn), c.mutable, selfChainOfInit(c.init), c, forward = true)
                 waiting += c
-                continue
-            }
+                null
+            } ?: continue
             hoisted[c] = s
             env.vars[c.name] = Binding(s, c.mutable, selfChainOfInit(c.init), c)
         }
@@ -1105,7 +1186,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun settle(waiting: MutableList<NodeVarDecl>, done: INode, env: TEnv) {
         waiting.removeAll { c ->
             if (c === done || env.vars[c.name]?.let { it.forward && it.decl === c } != true) return@removeAll true
-            val s = try { declScheme(c, env) } catch (_: CakeError) { return@removeAll false }
+            val s = probe { declScheme(c, env) } ?: return@removeAll false
             hoisted[c] = s
             env.vars[c.name] = Binding(s, c.mutable, selfChainOfInit(c.init), c)
             true
@@ -1157,9 +1238,12 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             val (def, body, env) = pendingBodies.removeAt(0)
             val prev = currentSelf
             currentSelf = def
-            prepareInherit(def, body, env)
-            body?.let { announceTraits(def, it, env) }
-            try { body?.let { checkNsBody(def.ns, it, env, TTypeValue(TypeEntity.Record(def))) } } finally { currentSelf = prev }
+            try {
+                if (def.incomplete && !def.inherits) def.ns.members["Super"] = brokenBinding()
+                if (!soft { prepareInherit(def, body, env) }) def.incomplete = true
+                body?.let { announceTraits(def, it, env) }
+                body?.let { checkNsBody(def.ns, it, env, TTypeValue(TypeEntity.Record(def))) }
+            } finally { currentSelf = prev }
             checkFieldTraits(def)
             warnNoHash(def)
             if (def.baseOf != null) generalize(def.ns, def.params)
@@ -1171,8 +1255,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun checkVariant(def: TRecordDef, base: TRecordDef) {
         fun byField(m: String) = def.fieldImpls.any { it.second == m }
         for ((f, _) in def.fields) if (base.findMember(f) != null && !(f in base.abstracts && byField(f)))
-            err(def.node, "フィールド $f は、${base.name} のメンバーと名前が重複しています")
-        for (a in base.abstracts) if (a !in def.ns.members && !byField(a)) err(def.node, "${def.name}: ${base.name} の $a が実装されていません")
+            soft { err(def.node, "フィールド $f は、${base.name} のメンバーと名前が重複しています") }
+        if (!def.unsure()) for (a in base.abstracts) if (a !in def.ns.members && !byField(a)) soft { err(def.node, "${def.name}: ${base.name} の $a が実装されていません") }
     }
 
     /** Eq を実装しているのに、Hash がない（インタプリタは NodeInheritCheck）*/
@@ -1199,7 +1283,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (prune(expected) !is TTrait) boxInner(expected)?.let { return checkFn(f, it, env) } // (Int -> Int)? の場所
         when (val e = prune(expected)) {
             is TFun -> {
-                val ann = f.paramType?.let { resolveType(it, env) }
+                val ann = f.paramType?.let { paramTy(it, env) }
                 val p = if (ann != null) {
                     assign(e.p, ann, f, "引数 ${f.paramName}")
                     ann
@@ -1226,6 +1310,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         }
     }
 
+    /** 引数の型注釈。間違っていれば知らせて、本体の検査は続ける */
+    private fun paramTy(te: TypeExpr, env: TEnv): Ty {
+        var t: Ty = TBroken
+        soft { t = resolveType(te, env) }
+        return t
+    }
+
     /** 引数を本体の環境に置く。{ (a, b) | … } の分割代入の名前は Dyn */
     private fun bindParam(f: NodeFunction, p: Ty, bodyEnv: TEnv) {
         val d = f.param as? CakeArgument.Destructuring
@@ -1243,7 +1334,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** 文脈のない関数リテラル */
     private fun inferFn(f: NodeFunction, env: TEnv): Ty {
         val p: Ty = when {
-            f.paramType != null -> resolveType(f.paramType!!, env)
+            f.paramType != null -> paramTy(f.paramType!!, env)
             f.paramName == null && !f.isDestructuring -> fresh() // 暗黙の it: 本体の使い方で決まらなければ Unit
             else -> TDyn // 型注釈のない引数は Dyn
         }
@@ -1277,7 +1368,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     private fun asFun(t: Ty, n: INode): Pair<Ty, Ty> = when (val x = prune(t)) {
         is TFun -> x.p to x.r
-        is TDyn -> TDyn to TDyn
+        is TDyn -> x to x
         is TMeta -> {
             val p = fresh()
             val r = fresh()
@@ -1285,9 +1376,15 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             p to r
         }
         is TRec if isSeqRec(x) -> TDyn to seq(TDyn) // 末尾に足す
-        is TCon -> if (x.name == "Seq") x.args[0] to x else err(n, "関数ではありません: ${showTy(x)}")
-        is TTypeValue -> asFun(ctorType(x.of) ?: err(n, "${showTy(x)} は呼び出せません"), n)
-        else -> err(n, "関数ではありません: ${showTy(x)}")
+        is TCon -> if (x.name == "Seq") x.args[0] to x else notFun(x, n)
+        is TTypeValue -> ctorType(x.of)?.let { asFun(it, n) } ?: TBroken.let { b -> soft { err(n, "${showTy(x)} は呼び出せません") }; b to b }
+        else -> notFun(x, n)
+    }
+
+    /** 関数でないものを呼び出した。引数の検査は続ける */
+    private fun notFun(x: Ty, n: INode): Pair<Ty, Ty> {
+        soft { err(n, "関数ではありません: ${showTy(x)}") }
+        return TBroken to TBroken
     }
 
     private fun ctorType(e: TypeEntity): Ty? = when (e) {
@@ -1310,6 +1407,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     /** 型の、実行時の型の比較に使う形（クラス、SeqKey、レコードの定義）。実行時の型が決まらなければ null */
     private fun keyOf(t: Ty): Any? = when (val x = prune(t)) {
+        is TBroken -> null
         is TDyn -> Any::class.java // _
         is TCon -> when (x.name) {
             "Unit" -> Unit::class.java
@@ -1369,7 +1467,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 if (!member) overloadCalls[n] = cand.decl
                 cand.scheme?.let { instantiate(it) } ?: TDyn
             }
-            OverloadChoice.None -> err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
+            OverloadChoice.None -> if (argTys.any { it != null && unsure(it) }) known() else err(n, "$name に、引数の型（${argTys.joinToString { it?.let(::showTy) ?: "関数" }}）に合う候補がありません")
             is OverloadChoice.Conflict -> err(n, "$name: " + overloadConflict(
                 argTys.joinToString { it?.let(::showTy) ?: "関数" }, choice.indices.map { i -> b.cands[i].key.joinToString { showTy(it) } }))
             OverloadChoice.Ambiguous, OverloadChoice.Unknown -> TDyn // 実行時に選ぶ（残りの引数を待って選ぶこともある）
@@ -1439,7 +1537,9 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             if (v.findRoot || v.typeArgs != null || v.isUnderscore()) return
             val b = found[v.name] ?: env.find(v.name) ?: return
             if (b.mutable || b.overload || b.forward || b.scheme.params.isNotEmpty()) return // var は、途中で変わりうる
-            val e = (nodeTypes[n.args[1]]?.let { prune(it) } as? TTypeValue)?.of ?: return
+            val tv = nodeTypes[n.args[1]]?.let { prune(it) }
+            if (tv is TBroken) { found[v.name] = brokenBinding(); return }
+            val e = (tv as? TTypeValue)?.of ?: return
             val t = narrowTo(b.scheme.ty, e) ?: return
             found[v.name] = Binding(Scheme(emptyList(), t), false, 0, b.decl)
         }
@@ -1701,6 +1801,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (op == "-" && isCon(a, "Char") && numRank(b) == 0) return CHAR
         operator(n, a, b, op)?.let { return it }
         if (isNumber(a) || isNumber(b)) return TDyn
+        if (unsure(a) || unsure(b)) known()
         if (a is TMeta || b is TMeta) err(n, "$op の型が決まりません（${showTy(a)} と ${showTy(b)}）。型注釈を書いてください")
         err(n, "$op に使えない型です: ${showTy(a)} と ${showTy(b)}")
     }
@@ -1746,6 +1847,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         operatorView(a, Operators.ORD)?.let { self ->
             if (recView(b) != null) { assign(b, self, n.right, "$op の右辺"); return BOOL }
         }
+        if (unsure(a) || unsure(b)) known()
         err(n, "$op で比べられない型です: ${showTy(a)} と ${showTy(b)}" + if (recView(a) != null && operatorView(a, Operators.ORD) == null) "（自分の型を比べるには @Ord { impl let compare: … } を実装します）" else "")
     }
 
@@ -1789,6 +1891,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                     }
                     e.def.findMember(n.name)?.let { return instantiate(it.second.scheme) }
                     if (javaReceiverClass(TRec(e.def, emptyList()), n.name) != null) return TDyn // Java の親のメソッド
+                    if (e.def.unsure()) known()
                     err(n, "${e.def.name} に ${n.name} はありません")
                 }
                 is TypeEntity.Java -> {
@@ -1829,7 +1932,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val targs = n.typeArgNodes
         val m: Method = if (targs != null) {
             val ps = targs.map { typeFromNode(it, env) }
-            c.methods.firstOrNull { m -> m.name == n.name && sameParams(m, ps) } ?: err(n, "${c.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
+            c.methods.firstOrNull { m -> m.name == n.name && sameParams(m, ps) } ?: if (ps.any { it is TBroken }) known() else err(n, "${c.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
         } else {
             c.methods.filter { it.name == n.name && !it.isBridge }.singleOrNull() ?: return TDyn
         }
@@ -1909,7 +2012,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (n.typeArgNodes != null) javaReceiverClass(t, n.name)?.let { rc ->
             val ps = n.typeArgNodes.map { typeFromNode(it, env) }
             val m = rc.methods.firstOrNull { it.name == n.name && !Modifier.isStatic(it.modifiers) && sameParams(it, ps) }
-                ?: err(n, "${rc.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
+                ?: if (ps.any { it is TBroken }) known() else err(n, "${rc.simpleName} に ${n.name}(${ps.joinToString(", ") { showTy(it) }}) はありません")
             if (m.parameterCount == 0) return TDyn
             val ref = JavaRef(JavaArgs.accessible(m, rc), rc, RefForm.BOUND, n.target)
             javaRefs[n] = ref
@@ -1958,13 +2061,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             }
         }
         if (t is TCon || t is TJava || javaReceiverClass(t, n.name) != null) return TDyn // Java のメソッド（型が決まらないもの）
+        if (unsure(t)) known()
         err(n, "${showTy(t)} に ${n.name} はありません")
     }
 
     /** super$m: 囲んでいる型の親のメンバーか、親の Java のメソッド（どちらも、上書きする前のもの）*/
     private fun superDollar(n: NodeDollar, env: TEnv): Ty {
         infer(n.target!!, env)
-        val def = currentSelf?.takeIf { it.inherits } ?: err(n, "super は、親のある型の本体の中でのみ使えます")
+        val def = currentSelf?.takeIf { it.inherits } ?: if (currentSelf?.unsure() == true) known() else err(n, "super は、親のある型の本体の中でのみ使えます")
         def.parent?.let { p ->
             val up = upcast(TRec(def, def.params.map { TDyn }), p)
             val i = p.fields.indexOfFirst { it.first == n.name }
@@ -2074,9 +2178,26 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     /** 式の型を推論し、結果を nodeTypes に残す */
     fun infer(n: INode, env: TEnv): Ty {
-        val t = inferRaw(n, env)
+        val before = brokenSeen
+        var t = try {
+            inferRaw(n, env)
+        } catch (e: CakeError) {
+            report(e)
+            failed(n, env)
+        } catch (e: RuntimeException) {
+            // エラーのある宣言のせいで、そろっていないものに触れた
+            if (errors.isEmpty() || probing > 0) throw e
+            failed(n, env)
+        }
+        if (brokenSeen > before && prune(t) is TDyn) t = broken()
         nodeTypes[n] = t
         return t
+    }
+
+    private fun failed(n: INode, env: TEnv): Ty {
+        patch(n, env)
+        if (n is NodeImpl) currentSelf?.incomplete = true
+        return broken()
     }
 
     private fun inferRaw(n: INode, env: TEnv): Ty = when (n) {
@@ -2117,8 +2238,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeMod -> arith(n, env, "%")
         is NodeVarDecl -> varDecl(n, env)
         is NodeAssign -> {
-            val b = env.find(n.name) ?: err(n, "未定義の変数: ${n.name}")
-            if (!b.mutable) err(n, "let には再代入できません: ${n.name}")
+            val b = env.find(n.name) ?: run { soft { err(n, "未定義の変数: ${n.name}") }; brokenBinding() }
+            if (!b.mutable) soft { err(n, "let には再代入できません: ${n.name}") }
             checkAssign(n.valueNode, b.scheme.ty, env, n.name, Conv.WIDEN)
             b.scheme.ty
         }
@@ -2292,7 +2413,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (def.inherits) def.direct = java.util.Collections.newSetFromMap(IdentityHashMap<NodeVarDecl, Boolean>()).also { s -> s += decls.filter { it.impl } }
         val nsEnv = TEnv(env, vars = def.ns.members, prefix = def.ns.name + ".")
         val blocks = (body as? NodeBlock)?.children.orEmpty().filterIsInstance<NodeImpl>().mapNotNull { b ->
-            val tv = try { prune(infer(b.trait, nsEnv)) } catch (_: CakeError) { return@mapNotNull null } // エラーは @ のところで
+            val tv = probe { prune(infer(b.trait, nsEnv)) } ?: return@mapNotNull null // エラーは @ のところで
             ((tv as? TTypeValue)?.of as? TypeEntity.Java)?.clazz?.let { c ->
                 JavaInherit.implementError(c)?.let { err(b.trait, it) }
                 javaTypeArgs(def, c, b.args, env, b.trait)
@@ -2320,7 +2441,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val ann = n.typeAnn
         if (ann != null && env.vars[n.name]?.forward == true) env.vars.remove(n.name)
         if (ann != null) {
-            val s = hoisted.remove(n) ?: declScheme(n, env).also {
+            val s = hoisted.remove(n) ?: (try { declScheme(n, env) } catch (e: CakeError) {
+                report(e)
+                patch(n, env)
+                // 型は分からないが、中は調べる
+                infer(n.init, TEnv(env, typeParams = env.typeParams + n.typeParams.associateWith { param(it) }))
+                return TBroken
+            }).also {
                 declare(env, n.name, Binding(it, n.mutable, selfChainOfInit(n.init), n), n)
             }
             val envT = TEnv(env, typeParams = env.typeParams + s.params.associateBy { it.name })
@@ -2349,13 +2476,20 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         n.parent?.typeArgs?.forEach { names += it.typeParamNames() }
         for (nm in names) def.params += param(nm)
         val fieldEnv = TEnv(env, typeParams = env.typeParams + def.params.associateBy { it.name })
-        for ((name, typeNode) in n.fields) def.fields += name to typeFromNode(typeNode, fieldEnv)
+        for ((name, typeNode) in n.fields) def.fields += name to fieldType(typeNode, fieldEnv)
         def.ownCount = def.fields.size
-        n.parent?.let { parentOf(def, n, it, env, fieldEnv) }
-        fieldImpls(def, n, env)
+        n.parent?.let { if (!soft { parentOf(def, n, it, env, fieldEnv) }) def.incomplete = true }
+        if (!soft { fieldImpls(def, n, env) }) def.incomplete = true
         // 本体は、型の名前が宣言されてから検査する（本体から型の名前を使えるように）
-        n.body?.let { pendingBodies += Triple(def, it, env) } ?: run { if (n.parent != null) prepareInherit(def, null, env); checkFieldTraits(def) }
+        n.body?.let { pendingBodies += Triple(def, it, env) } ?: run { if (n.parent != null && !soft { prepareInherit(def, null, env) }) def.incomplete = true; checkFieldTraits(def) }
         return TTypeValue(TypeEntity.Record(def))
+    }
+
+    /** フィールドなどの型。間違っていれば知らせて、TBroken にする */
+    private fun fieldType(n: INode, env: TEnv): Ty {
+        var t: Ty = TBroken
+        soft { t = typeFromNode(n, env) }
+        return t
     }
 
     /** <- U[式, …]: 親を決め、引数を検査し、親のフィールドを受け継ぐ */
@@ -2411,6 +2545,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 }
                 def.javaParent = c
             }
+            tv is TBroken -> known()
             tv is TDyn -> err(p.type, "<- の親は、前に let で定義した型でなければなりません")
             else -> err(p.type, "<- の後には、レコード型か Java のクラスが必要です: ${showTy(tv)}")
         }
@@ -2425,6 +2560,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         for ((i, impl) in n.impls.withIndex()) {
             val (node, name) = impl
             val tv = prune(infer(node, env))
+            if (tv is TBroken) known()
             val t = traitOf(tv) ?: err(node, "impl<…> には trait が必要です: ${showTy(tv)}")
             val b = t.ns.members[name]?.takeIf { name in t.abstracts || name in t.defaults } ?: err(node, "${t.name} に $name はありません")
             // let x@Int はフィールドの型そのもの、let x@Self -> Int は戻り値の型に合わせる
@@ -2453,7 +2589,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun checkFieldTraits(def: TRecordDef) {
         for (t in def.fieldImpls.map { it.first }.distinct()) {
             if (t in def.blockTraits) continue
-            for (a in t.abstracts.keys) if (a !in def.fieldsFor(t) && def.parent?.findMember(a) == null) err(def.node, "${t.name} の $a が実装されていません")
+            for (a in t.abstracts.keys) if (a !in def.fieldsFor(t) && def.parent?.findMember(a) == null && !def.unsure()) soft { err(def.node, "${t.name} の $a が実装されていません") }
         }
     }
 
@@ -2511,7 +2647,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         declName?.let { envT.vars[it.removePrefix(env.prefix)] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Trait(def))), false) }
         val nsEnv = TEnv(envT, vars = def.ns.members, prefix = def.name + ".")
         for ((name, te) in n.abstracts) {
-            val t = resolveType(te, nsEnv)
+            val t = paramTy(te, nsEnv)
             def.abstracts[name] = t
             def.ns.members[name] = Binding(Scheme(def.params, t), false, selfChainOfTy(t))
         }
@@ -2546,14 +2682,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             rd.variantName = vname
             rd.params += def.params
             recordDefs[v] = rd
-            for ((fname, tn) in v.fields) rd.fields += fname to typeFromNode(tn, fieldEnv)
+            for ((fname, tn) in v.fields) rd.fields += fname to fieldType(tn, fieldEnv)
             rd.ownCount = rd.fields.size
             def.variants[vname] = rd
             def.ns.members[vname] = if (v.fields.isEmpty())
                 Binding(Scheme(def.params, TRec(rd, def.params)), false) // ただ1つの値
             else
                 Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Record(rd))), false) // 構築子
-            fieldImpls(rd, v, env)
+            if (!soft { fieldImpls(rd, v, env) }) rd.incomplete = true
             if (v.body != null || base != null) pendingBodies += Triple(rd, v.body, env) else checkFieldTraits(rd)
         }
         return TTypeValue(TypeEntity.Enum(def))
@@ -2570,7 +2706,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         base.ns.members["Self"] = Binding(Scheme(emptyList(), TTypeValue(TypeEntity.Enum(def, def.params))), false)
         val nsEnv = TEnv(env, vars = base.ns.members, prefix = def.name + ".")
         for (a in n.abstracts) {
-            declare(nsEnv, a.name, Binding(Scheme(def.params, resolveType(a.type, nsEnv)), false, selfChainOfType(a.type)), a)
+            soft { declare(nsEnv, a.name, Binding(Scheme(def.params, paramTy(a.type, nsEnv)), false, selfChainOfType(a.type)), a) }
             base.abstracts += a.name
             if (isTraitProperty(a.type)) base.properties += a.name
         }
@@ -2596,9 +2732,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** v ~ match { … } の値の型（s は v の型）*/
     private fun matchType(n: NodeMatch, s: Ty, env: TEnv): Ty {
         var result: Ty? = null
+        var patternsOk = true
         for ((p, body, guard) in n.arms) {
             var armEnv = TEnv(env)
-            checkPattern(p, s, armEnv, n, inLet = false)
+            if (!soft { checkPattern(p, s, armEnv, n, inLet = false) }) {
+                patternsOk = false
+                for (name in p.names()) armEnv.vars[name] = brokenBinding()
+            }
             if (guard != null) {
                 expect(infer(guard, armEnv), BOOL, guard, "match の条件")
                 armEnv = narrowed(guard, armEnv)
@@ -2608,13 +2748,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         }
         // enum なら、すべてのバリアントを書くか _ が必要（条件の付いた枝は、合わないことがあるので数えない）
         val e = enumView(s)
-        if (e != null && n.arms.none { it.irrefutable }) {
+        if (e != null && patternsOk && n.arms.none { it.irrefutable }) {
             val rows = n.arms.filter { it.guard == null }.map { listOf(it.pattern) }
             val named = rows.mapNotNull { (it[0] as? Pattern.Variant)?.name }.toSet()
             val missing = e.def.variants.keys.mapNotNull { v ->
                 if (v !in named) v else uncovered(rows, listOf(e), v)?.first()
             }
-            if (missing.isNotEmpty()) err(n, "match が ${e.def.name} を網羅していません（足りない: ${missing.joinToString()}）")
+            if (missing.isNotEmpty()) soft { err(n, "match が ${e.def.name} を網羅していません（足りない: ${missing.joinToString()}）") }
         }
         val variants = n.arms.map { it.pattern }.filterIsInstance<Pattern.Variant>()
         if (e != null || n.arms.any { it.irrefutable } || variants.isEmpty() || variants.any { it.byType }) matchChecked += n
@@ -2629,6 +2769,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (tys.isEmpty()) return if (rows.isEmpty()) emptyList() else null
         val t = prune(tys[0])
         val rest = tys.drop(1)
+        if (t is TBroken) return null // 型の分からないところは、漏れとみなさない
         /** 先頭を、中身 types を持つ 1 つの場合に限ったもの。open は、先頭のパターンの中身（この場合に合わなければ null）*/
         fun case(types: List<Ty>, show: (List<String>) -> String, open: (Pattern) -> List<Pattern>?): List<String>? {
             val rs = rows.mapNotNull { r ->
@@ -2725,7 +2866,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 // どの enum のパターンか
                 val def: TEnumDef = p.prefix?.let { pre ->
                     val tv = prune(infer(pre, env))
-                    ((tv as? TTypeValue)?.of as? TypeEntity.Enum)?.def ?: err(pre, "enum ではありません: ${showTy(tv)}")
+                    ((tv as? TTypeValue)?.of as? TypeEntity.Enum)?.def ?: if (tv is TBroken) known() else err(pre, "enum ではありません: ${showTy(tv)}")
                 } ?: enumView(x)?.def ?: run {
                     if (x is TDyn) {
                         // 分からない: フィールドは Dyn として受け取る
@@ -2769,7 +2910,9 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             if (enumView(x)?.def?.let { it.variants.containsKey(p.name) || x !is TDyn } == true) return false
             if (env.find(p.name) == null) return false
         } else if ((prune(infer(p.prefix, env)) as? TTypeValue)?.of is TypeEntity.Enum) return false
-        val def = ((prune(infer(p.type, env)) as? TTypeValue)?.of as? TypeEntity.Record)?.def?.takeIf { it.enumOf == null && it.baseOf == null }
+        val tv = prune(infer(p.type, env))
+        if (tv is TBroken) known()
+        val def = ((tv as? TTypeValue)?.of as? TypeEntity.Record)?.def?.takeIf { it.enumOf == null && it.baseOf == null }
             ?: if (p.prefix == null && x is TDyn) return false else err(at, "パターン $p: ${p.name} は enum のバリアントでもレコード型でもありません")
         p.byType = true
         if (x is TDyn) { // enum のバリアントかもしれないので、実行時に決める
@@ -2805,6 +2948,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             for (c in n.body.children) if (c is NodeVarDecl && c.impl) overrideDecl(c, rec, env) else infer(c, env)
             return UNIT
         }
+        if (tv is TBroken) known()
         val def = traitOf(tv) ?: err(n.trait, "@ の後には trait が必要です: ${showTy(tv)}")
         val rec = (env.find("Self")?.let { prune(instantiate(it.scheme)) } as? TTypeValue)?.of
             .let { s -> (s as? TypeEntity.Enum)?.def?.base?.let { TypeEntity.Record(it) } ?: s as? TypeEntity.Record }
@@ -2819,7 +2963,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         rec.def.blockTraits += def
         val args = traitArgs(rec.def, def, n.args, env, n.trait)
         // 既定の実装（この本体で impl しないもの）を先に見えるようにする。impl の本体から self$opt のように呼べるように
-        val implemented = n.body.children.filterIsInstance<NodeVarDecl>().filter { it.impl }.map { it.name }.toSet()
+        val written = n.body.children.filterIsInstance<NodeVarDecl>()
+        val implemented = written.filter { it.impl }.map { it.name }.toSet()
         if (def !== seqTrait) for (d in def.defaults) { // Seq の既定の実装は $ で引いたときに探す
             if (d in implemented || d in byField || env.vars[d] != null || rec.def.parent?.findMember(d) != null) continue
             val b = def.ns.members[d] ?: continue
@@ -2834,7 +2979,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             rec.def.abstracts += a
             if (def.isProperty(a)) rec.def.properties += a
         }
-        for (c in n.body.children) {
+        for (c in n.body.children) if (!soft {
             if (c is NodeVarDecl) {
                 if (c.impl && c.name !in members) err(c, "${def.name} に ${c.name} はありません")
                 if (c.impl && c.name in byField) err(c, "${def.name} の ${c.name} は、フィールドで実装済みです")
@@ -2866,8 +3011,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 if (b.selfChain != selfChainOfInit(c.init) || !conforms(instantiate(env.vars[c.name]!!.scheme), if (b.selfChain >= 1) withSelf(want, b.selfChain, selfTy) else want, c))
                     err(c, "${c.name}: ${o.name} の ${c.name} と型が合いません")
             }
-        }
-        for (a in def.abstracts.keys) if (a !in byField && env.vars[a] == null && rec.def.parent?.findMember(a) == null) err(n, "${def.name} の $a が実装されていません")
+        }) patch(c, env)
+        for (a in def.abstracts.keys) if (a !in byField && env.vars[a] == null && !rec.def.unsure() && written.none { it.name == a } && rec.def.parent?.findMember(a) == null) err(n, "${def.name} の $a が実装されていません")
         return UNIT
     }
 
@@ -2876,12 +3021,11 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
      * ブロックより前に書いたメンバーの中でも、self を trait の値として使えるように。間違いは implBlock が知らせる
      */
     private fun announceTraits(def: TRecordDef, body: INode, env: TEnv) {
-        for (n in (body as? NodeBlock)?.children.orEmpty()) if (n is NodeImpl) try {
-            val t = traitOf(prune(infer(n.trait, env))) ?: continue
-            if (def.parent?.ancestors()?.any { t in it.traits } == true) continue
-            traitArgs(def, t, n.args, env, n.trait)
-            if (t !in def.traits) def.traits += t
-        } catch (_: CakeError) {
+        for (n in (body as? NodeBlock)?.children.orEmpty()) if (n is NodeImpl) probe {
+            traitOf(prune(infer(n.trait, env)))?.takeIf { t -> def.parent?.ancestors()?.any { t in it.traits } != true }?.let { t ->
+                traitArgs(def, t, n.args, env, n.trait)
+                if (t !in def.traits) def.traits += t
+            }
         }
     }
 
@@ -2904,12 +3048,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val w = prune(w0)
         if (a is TFun && w is TFun) return conforms(w.p, a.p, n) && conforms(a.r, w.r, n)
         if (needsBox(a, w)) return false
-        return try { assign(a, w, n); true } catch (_: CakeError) { false }
+        return probe { assign(a, w, n) } != null
     }
 
     private fun namespace(n: NodeNamespace, env: TEnv): Ty {
         val existing = env.vars[n.name] ?: if (n.name in NodeNamespace.BUILTIN) root.vars[n.name] else null
         val (ns, self) = when (val t = existing?.let { prune(instantiate(it.scheme)) }) {
+            is TBroken -> known()
             null -> {
                 val ns = NsInfo(env.prefix + n.name)
                 env.vars[n.name] = Binding(Scheme(emptyList(), TNs(ns)), false)

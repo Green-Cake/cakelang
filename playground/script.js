@@ -189,7 +189,7 @@ function writeError(message) {
     at = m.index + m[0].length;
   }
   body.append(message.slice(at));
-  append('エラー: ', 'error');
+  if (!message.startsWith('エラー: ')) append('エラー: ', 'error');
   append(body, 'error');
 }
 

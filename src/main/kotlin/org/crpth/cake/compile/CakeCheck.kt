@@ -15,7 +15,7 @@ object CakeCheck {
     class Problem(val message: String, val file: String, val line: Int, val column: Int, val warning: Boolean)
 
     /**
-     * baseDir にある name というファイルの中身が text だとして調べる。型検査は、最初のエラーで止まる。
+     * baseDir にある name というファイルの中身が text だとして調べる。型エラーはまとめて、構文エラーは最初の 1 つだけを返す。
      * unsaved は、use する先のファイルのうち、まだ保存していないもの（正規のパス → 中身）
      */
     @Synchronized
@@ -34,7 +34,7 @@ object CakeCheck {
             rt.onWarning = { message, pos -> add(message, pos, true) }
             CakeTypeChecker(rt.scope.localNames().toSet(), rt).check(CakeLinker.collect(sources))
         } catch (e: CakeError) {
-            add(e.reason, e.trace.firstOrNull(), false)
+            for (x in e.all) add(x.reason, x.trace.firstOrNull(), false)
         }
         return problems
     }

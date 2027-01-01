@@ -31,7 +31,7 @@ fun main(args: Array<String>) {
             else -> System.err.println("不明なモードです: ${args[0]}")
         }
     } catch (e: CakeError) {
-        System.err.println("エラー: ${e.message}")
+        System.err.println(e.report())
     }
 
 }

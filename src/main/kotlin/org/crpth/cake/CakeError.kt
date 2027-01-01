@@ -17,6 +17,16 @@ class CakeError(val reason: String, pos: SourcePos?, cause: Throwable? = null) :
 
     init { if (pos != null) trace.add(pos) }
 
+    /** 型検査で、ほかにも見つかったエラー（ファイルの中の順）*/
+    val others = mutableListOf<CakeError>()
+    val all: List<CakeError> get() = listOf(this) + others
+
+    /** 人に見せる説明。1 つずつ「エラー: 」を付けて並べる */
+    fun report(): String = buildString {
+        for (e in all.take(MAX_ERRORS)) appendLine("エラー: ${e.message}")
+        if (others.isNotEmpty()) appendLine("エラーは ${all.size} 件です" + if (all.size > MAX_ERRORS) "（はじめの $MAX_ERRORS 件を表示しました）" else "")
+    }.trimEnd()
+
     fun addCallSite(pos: SourcePos?) {
         if (pos != null && trace.lastOrNull() != pos) trace.add(pos)
     }
@@ -30,6 +40,9 @@ class CakeError(val reason: String, pos: SourcePos?, cause: Throwable? = null) :
             if (rest.size > MAX_TRACE) append("\n    ... 他 ${rest.size - MAX_TRACE} 件")
         }
 
-    companion object { private const val MAX_TRACE = 12 }
+    companion object { 
+        private const val MAX_TRACE = 12
+        private const val MAX_ERRORS = 50
+    }
 
 }

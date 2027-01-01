@@ -158,7 +158,7 @@ class JavaExport(private val checker: CakeTypeChecker, private val p: ProgramAst
             is TJava -> if (t.clazz.isPrimitive || !java.lang.reflect.Modifier.isPublic(t.clazz.modifiers)) opaque()
                 else ClassDesc.ofDescriptor(t.clazz.descriptorString()).let { JT(it, it.descriptorString(), ".") }
             is TTypeValue, is TNs -> opaque()
-            is TMeta, TDyn -> any()
+            is TMeta, is TDyn -> any()
         }
         private fun isDictFile(n: INode?) = n?.pos?.file == "<PRELUDE dict.cake>"
         private fun any() = JT(CD_Object, CD_Object.descriptorString(), "D")

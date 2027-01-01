@@ -8,6 +8,7 @@ import java.io.PrintStream
 /**
  * cake-tests/ の各 .cake を、インタプリタとコンパイル版の両方で実行して、出力とエラーが一致するかを調べる。
  *   名前が _typeerror.cake で終わるものは、型検査でエラーになることを確かめる（インタプリタは型検査をしないので比べない）。
+ *   1行目が「// エラーの行: 3, 5」なら、型エラーの出る行がちょうどそのとおりになることも確かめる。
  *   名前が _parseerror.cake で終わるものは、両方が CakeError になり、1行目のコメント（// の後）の文を含むことも確かめる。
  *   名前が _warning.cake で終わるものは、両方が、1行目のコメントの文を含む警告を出すことも確かめる。ほかのものは、警告が出れば不一致。
  * run の形と、jar に書き出す形（クラスの名前が違い、Java 向けのメソッドが付く）の両方でコンパイルして、結果が同じことも確かめる。
@@ -20,8 +21,12 @@ fun main(args: Array<String>) {
     var fail = 0
     for (f in files) {
         val ok = if (f.name.endsWith("_typeerror.cake")) {
-            val (_, err, _) = capture { CakeCompiler.compile(f) }
-            report(f, err.contains("型エラー"), "型エラーになるはず: ${err.ifEmpty { "エラーなし" }}")
+            var errors = emptyList<CakeError>()
+            val (_, err, _) = capture { try { CakeCompiler.compile(f) } catch (e: CakeError) { errors = e.all; throw e } }
+            val lines = f.useLines { it.first() }.substringAfter("// エラーの行: ", "").takeIf { it.isNotEmpty() }
+            val found = errors.joinToString { "${it.trace.firstOrNull()?.line}" }
+            report(f, err.contains("型エラー") && (lines == null || lines.trim() == found),
+                "型エラーになるはず（行: ${lines ?: "どこでも"}、実際: $found）: " + errors.joinToString("") { "\n  ${it.message}" }.ifEmpty { err.ifEmpty { "エラーなし" } })
         } else {
             val (iOut, iErr, iWarn) = capture { CakeRuntime(f.absoluteFile.parentFile).runFile(f) }
             val (cOut, cErr, cWarn) = capture { CakeCompiler.compile(f).run(CakeRuntime(f.absoluteFile.parentFile)) }

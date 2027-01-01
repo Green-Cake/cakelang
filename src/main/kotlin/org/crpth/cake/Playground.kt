@@ -45,7 +45,7 @@ object Playground {
                 stopped -> STOPPED
                 // CheerpJ では、スタックがあふれると、説明のない ArithmeticException になることがある
                 e.reason == "ArithmeticException" && watch.deepest >= DEEP -> TOO_DEEP
-                else -> e.message
+                else -> e.report()
             }
         } catch (_: StackOverflowError) {
             TOO_DEEP

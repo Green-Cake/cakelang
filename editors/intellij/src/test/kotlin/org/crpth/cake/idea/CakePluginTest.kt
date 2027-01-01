@@ -99,6 +99,7 @@ class CakePluginTest : BasePlatformTestCase() {
     fun testCheck() {
         assertEquals(emptyList<String>(), check("1 + 2 ~ outln"))
         assertEquals("2:8:false:型エラー: 1番目の引数", check("let f@Int -> Int: { x | x }\nlet y: \"a\" ~ f").single().substringBefore(": 型が"))
+        assertEquals(listOf("1", "2"), check("let n@Int: \"a\"\nnope ~ outln\nn + 1 ~ outln").map { it.substringBefore(':') })
         assertTrue(check("let x: (1").single().contains("パースエラー"))
         assertTrue(check("\nuse `nai`").single().startsWith("2:1:false:use: ファイルが見つかりません"))
         assertTrue(check("let P: [a@Int] { @Eq { impl let eq: { o, self | true } } }").single().contains(":true:"))

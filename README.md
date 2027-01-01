@@ -351,6 +351,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 - IntelliJ のプラグインは [editors/intellij](editors/intellij) にあります。処理系とは別のビルドで、`src/main` のソースをそのまま使います。
 - ブラウザーで試すページは [playground](playground) にあります。`gradlew playground` で、処理系の jar と合わせて `build/playground` に書き出します。`master` にプッシュすると、GitHub Actions が GitHub Pages に公開します。処理系は、ブラウザー用の JVM の [CheerpJ](https://cheerpj.com/) で動きます。
 - `javaapi` は、[java-tests](java-tests) の Cake を jar に書き出し、Java から使って出力を比べます。
+- プッシュとプルリクエストのたびに、GitHub Actions が `parity` と `javaapi` を実行し、不一致があれば失敗にします（[tests.yml](.github/workflows/tests.yml)）。手元でも `-Pstrict` を付けると、不一致があれば失敗で終わります。
 
 ## ライセンス
 

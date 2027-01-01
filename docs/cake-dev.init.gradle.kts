@@ -2,6 +2,7 @@
 //
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts parity
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts javaapi
+//     どちらも、-Pstrict を付けると、不一致があれば失敗で終わる（.github/workflows/tests.yml で使う）
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run cake-tests/t01_basic.cake"
 //   gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run t25_dataframe.cake" -Pcwd=cake-tests
 
@@ -16,6 +17,7 @@ rootProject {
             javaLauncher.set(launcher)
             jvmArgs("-Xss8m", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-Djava.awt.headless=true")
             workingDir = file(findProperty("cwd") ?: ".")
+            if (project.hasProperty("strict")) systemProperty("cake.strict", "true")
         }
 
         tasks.register<JavaExec>("cake") {

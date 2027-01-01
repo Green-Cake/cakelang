@@ -24,6 +24,7 @@ fun main() {
         else { bad++; println("NG ${cake.name}\n--- 期待\n$expected\n--- 実際\n$actual") }
     }
     println("一致 ${cases.size - bad} / 不一致 $bad")
+    finish(cases.size - bad, bad)
 }
 
 private fun use(cake: File, user: File): String {

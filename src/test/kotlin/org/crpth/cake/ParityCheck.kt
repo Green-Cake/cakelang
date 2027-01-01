@@ -44,6 +44,12 @@ fun main(args: Array<String>) {
         if (ok) pass++ else fail++
     }
     println("一致 $pass / 不一致 $fail")
+    finish(pass, fail)
+}
+
+/** -Dcake.strict=true（gradlew の -Pstrict）なら、不一致があるか、1 つも調べていないときに、失敗として終わる */
+internal fun finish(pass: Int, fail: Int) {
+    if (System.getProperty("cake.strict") == "true" && (fail > 0 || pass == 0)) kotlin.system.exitProcess(1)
 }
 
 private fun report(f: File, ok: Boolean, detail: String): Boolean {

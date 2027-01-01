@@ -52,8 +52,15 @@ internal fun finish(pass: Int, fail: Int) {
     if (System.getProperty("cake.strict") == "true" && (fail > 0 || pass == 0)) kotlin.system.exitProcess(1)
 }
 
+/** GitHub Actions で動いているときは、不一致の中身を、実行結果のページにも出す */
+internal fun annotate(name: String, detail: String) {
+    if (System.getenv("GITHUB_ACTIONS") != "true") return
+    println("::error title=$name::" + detail.take(3000).trim().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
+}
+
 private fun report(f: File, ok: Boolean, detail: String): Boolean {
     println((if (ok) "OK   " else "NG   ") + f.name + if (ok) "" else detail)
+    if (!ok) annotate(f.name, detail)
     return ok
 }
 

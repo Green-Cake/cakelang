@@ -21,7 +21,7 @@ fun main() {
         val expected = File(dir, cake.nameWithoutExtension + ".txt").takeIf { it.exists() }?.readText()?.replace("\r\n", "\n")?.trimEnd()
         val actual = try { use(cake, File(dir, cake.nameWithoutExtension + ".java")) } catch (e: Exception) { "失敗: $e" }
         if (actual == expected) println("OK ${cake.name}")
-        else { bad++; println("NG ${cake.name}\n--- 期待\n$expected\n--- 実際\n$actual") }
+        else { bad++; "--- 期待\n$expected\n--- 実際\n$actual".let { println("NG ${cake.name}\n$it"); annotate(cake.name, it) } }
     }
     println("一致 ${cases.size - bad} / 不一致 $bad")
     finish(cases.size - bad, bad)

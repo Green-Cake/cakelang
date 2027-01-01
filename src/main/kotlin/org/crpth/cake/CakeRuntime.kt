@@ -109,11 +109,14 @@ class CakeRuntime(
     /** false なら警告を出さない（型検査で出したあとなど）*/
     var warnings = true
     private val warned = HashSet<String>()
+    /** 警告の受け取り先。null なら文字にして出す */
+    var onWarning: ((String, SourcePos?) -> Unit)? = null
 
     /** 警告を1度だけ出す */
     fun warn(message: String, pos: SourcePos?) {
         val s = if (pos != null) "警告: $pos: $message" else "警告: $message"
         if (!warnings || !synchronized(warned) { warned.add(s) }) return
+        onWarning?.let { it(message, pos); return }
         output?.invoke(s + "\n") ?: System.err.println(s)
     }
 

@@ -79,6 +79,10 @@ sh gradlew -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
 | `itr ファイル` | 型検査をせずに、インタプリタで実行する |
 | `jar ファイル 出力.jar [パッケージ]` | 単独で動く jar に書き出す。Java のライブラリとしても使える |
 
+### エディタ
+
+IntelliJ IDEA など、JetBrains の IDE で使える[プラグイン](editors/intellij)があります。色付け、書いている途中の型エラーの表示、実行、宣言への移動、補完ができます。
+
 ## 5 分で見る Cake
 
 Java を知っている人向けの、短い案内です。くわしい説明は[文法ガイド](#文法ガイド)にあります。
@@ -342,6 +346,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 ```
 
 - `parity` は、[cake-tests](cake-tests) のすべてのプログラムをインタプリタとコンパイル版で実行し、結果が同じかを比べます。最後の行が `不一致 0` なら合格です。
+- IntelliJ のプラグインは [editors/intellij](editors/intellij) にあります。処理系とは別のビルドで、`src/main` のソースをそのまま使います。
 - ブラウザーで試すページは [playground](playground) にあります。`gradlew playground` で、処理系の jar と合わせて `build/playground` に書き出します。`master` にプッシュすると、GitHub Actions が GitHub Pages に公開します。処理系は、ブラウザー用の JVM の [CheerpJ](https://cheerpj.com/) で動きます。
 - `javaapi` は、[java-tests](java-tests) の Cake を jar に書き出し、Java から使って出力を比べます。
 

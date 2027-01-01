@@ -1,0 +1,30 @@
+<idea-plugin>
+    <id>org.crpth.cakelang</id>
+    <name>Cake</name>
+    <vendor url="https://github.com/Green-Cake/cakelang">Green-Cake</vendor>
+    <description><![CDATA[
+        <p>Support for the <a href="https://github.com/Green-Cake/cakelang">Cake</a> programming language: highlighting, type errors while you type, running, navigation and completion.</p>
+        <p>プログラミング言語 Cake のための機能です。色付け、書いている途中の構文エラーと型エラーの表示、実行、宣言への移動、名前の補完ができます。処理系も入っているので、ほかに用意するものはありません。</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <fileType name="Cake" implementationClass="org.crpth.cake.idea.CakeFileType" fieldName="INSTANCE" language="Cake" extensions="cake"/>
+        <lang.parserDefinition language="Cake" implementationClass="org.crpth.cake.idea.CakeParserDefinition"/>
+        <lang.syntaxHighlighterFactory language="Cake" implementationClass="org.crpth.cake.idea.CakeSyntaxHighlighterFactory"/>
+        <colorSettingsPage implementation="org.crpth.cake.idea.CakeColorSettingsPage"/>
+        <annotator language="Cake" implementationClass="org.crpth.cake.idea.CakeAnnotator"/>
+        <externalAnnotator language="Cake" implementationClass="org.crpth.cake.idea.CakeProblems"/>
+        <lang.commenter language="Cake" implementationClass="org.crpth.cake.idea.CakeCommenter"/>
+        <lang.braceMatcher language="Cake" implementationClass="org.crpth.cake.idea.CakeBraceMatcher"/>
+        <lang.quoteHandler language="Cake" implementationClass="org.crpth.cake.idea.CakeQuoteHandler"/>
+        <lang.foldingBuilder language="Cake" implementationClass="org.crpth.cake.idea.CakeFolding"/>
+        <lang.psiStructureViewFactory language="Cake" implementationClass="org.crpth.cake.idea.CakeStructure"/>
+        <completion.contributor language="Cake" implementationClass="org.crpth.cake.idea.CakeCompletion"/>
+        <vetoRenameCondition implementation="org.crpth.cake.idea.CakeRenameVeto"/>
+        <configurationType implementation="org.crpth.cake.idea.CakeRunType"/>
+        <runConfigurationProducer implementation="org.crpth.cake.idea.CakeRunProducer"/>
+        <runLineMarkerContributor language="Cake" implementationClass="org.crpth.cake.idea.CakeRunMarker"/>
+    </extensions>
+</idea-plugin>

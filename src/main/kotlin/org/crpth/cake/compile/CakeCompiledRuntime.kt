@@ -984,7 +984,8 @@ object CakeLinker {
                 nodes += n
                 when (n) {
                     is NodeUse -> {
-                        val t = load(src.resolve(file.key, n.path))
+                        val key = try { src.resolve(file.key, n.path) } catch (e: RuntimeException) { throw CakeError(e.message ?: "use: $e", n.pos, e) }
+                        val t = load(key)
                         useTarget[n] = t
                         uses += Triple(f, n.path, t)
                     }

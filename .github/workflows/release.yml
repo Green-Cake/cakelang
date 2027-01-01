@@ -1,0 +1,78 @@
+# 配布するもの（cake コマンドとプラグインの zip）を作る。
+#   タグ v0.3.0 をプッシュすると、GitHub の Releases に下書きを作る。公開は、中身を見てから手で行う。
+#   手で実行（workflow_dispatch）すると、zip を作って確かめるだけで、Releases には何もしない。
+# 版は gradle.properties、説明は docs/releases/v版.md に書く。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      # プラグインは 25、処理系は 24 でビルドする（最後に書いた 24 で Gradle を動かす）
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            25
+            24
+      - name: 版とタグが同じか
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties | tr -d '\r')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          test -f "docs/releases/v$version.md"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+      - name: build
+        run: sh gradlew build dist
+      - name: parity
+        run: sh gradlew -q -I docs/cake-dev.init.gradle.kts parity -Pstrict -Pcwd=cake-tests --args=.
+      - name: cake コマンドを展開して動かす
+        run: |
+          mkdir -p "$RUNNER_TEMP/使う 場所"
+          cd "$RUNNER_TEMP/使う 場所"
+          unzip -q "$GITHUB_WORKSPACE/build/dist/cake-$VERSION.zip"
+          ln -s "cake-$VERSION/bin/cake" cake
+          ./cake --version | grep -F "Cake $VERSION"
+          ./cake "cake-$VERSION/examples/hello.cake" | grep -F 'Hello, Cake!'
+          ./cake jar "cake-$VERSION/examples/hello.cake" hello.jar
+          java -jar hello.jar | grep -F 'Hello, Cake!'
+      - name: IntelliJ のプラグイン
+        working-directory: editors/intellij
+        run: sh gradlew buildPlugin
+      - name: 1 か所に集める
+        run: |
+          mkdir release
+          cp "build/dist/cake-$VERSION.zip" "editors/intellij/build/distributions/cakelang-intellij-$VERSION.zip" release/
+          cd release
+          sha256sum *.zip | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: release
+      - name: 下書きを作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --title "Cake ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

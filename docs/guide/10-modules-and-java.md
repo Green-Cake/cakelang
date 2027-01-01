@@ -154,7 +154,7 @@ namespace Util {
 ```
 
 ```powershell
-.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="jar shop.cake shop.jar com.example.shop"
+cake jar shop.cake shop.jar com.example.shop
 ```
 
 ```java-lib

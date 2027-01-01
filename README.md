@@ -53,31 +53,25 @@ picked ~ for { i | i$name + ": " + (10 ~ i$discounted) ~ outln }
 
 インストールせずに、ブラウザーの [Cake Playground](https://green-cake.github.io/cakelang/) で試せます。
 
-手元で動かすには、JDK 24 以上が必要です。`hello.cake` を作ります。
+手元で動かすには、Java 24 以上が必要です。[Releases](https://github.com/Green-Cake/cakelang/releases) の `cake-版.zip` を展開し、中の `bin` フォルダーを PATH に加えます。Windows、macOS、Linux で共通です。
+
+`hello.cake` を作ります。
 
 ```cake
 "Hello, Cake!" ~ outln
 // => Hello, Cake!
 ```
 
-Windows:
-
-```powershell
-.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
-```
-
-macOS / Linux:
-
 ```sh
-sh gradlew -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"
+cake hello.cake
 ```
 
-| モード | 動き |
+| コマンド | 動き |
 |---|---|
-| `run ファイル` | 型検査をして JVM のバイトコードにコンパイルし、その場で実行する |
-| `check ファイル` | 型検査をしてから、インタプリタで実行する |
-| `itr ファイル` | 型検査をせずに、インタプリタで実行する |
-| `jar ファイル 出力.jar [パッケージ]` | 単独で動く jar に書き出す。Java のライブラリとしても使える |
+| `cake ファイル`、`cake run ファイル` | 型検査をして JVM のバイトコードにコンパイルし、その場で実行する |
+| `cake check ファイル` | 型検査をしてから、インタプリタで実行する |
+| `cake itr ファイル` | 型検査をせずに、インタプリタで実行する |
+| `cake jar ファイル 出力.jar [パッケージ]` | 単独で動く jar に書き出す。Java のライブラリとしても使える |
 
 ### エディタ
 
@@ -317,7 +311,7 @@ let y: 10.0 ~ model$predict
 Cake で書いた、小さな統計アプリです。ソースの編集、コンソール、グラフの 3 つの画面があります。ソースは [apps/studio](apps/studio) にあります。
 
 ```powershell
-.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run apps/studio/main.cake"
+cake apps/studio/main.cake
 ```
 
 ### Cake Pon Pon
@@ -325,7 +319,7 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 `game` ライブラリで書いた対戦ゲームです。1 人（強さは 3 段階）でも、2 人でも遊べます。場面は値を書き換えず、`update` で「次の場面」を返します。ソースは [apps/ponpon](apps/ponpon) にあります。
 
 ```powershell
-.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run apps/ponpon/main.cake"
+cake apps/ponpon/main.cake
 ```
 
 ## 今の制限
@@ -347,11 +341,13 @@ Cake で書いた、小さな統計アプリです。ソースの編集、コン
 .\gradlew.bat -q -I docs/cake-dev.init.gradle.kts javaapi
 ```
 
+- ソースから直接 Cake を動かすには、`.\gradlew.bat -q -I docs/cake-dev.init.gradle.kts cake --args="run hello.cake"` とします（macOS と Linux では `sh gradlew`）。
 - `parity` は、[cake-tests](cake-tests) のすべてのプログラムをインタプリタとコンパイル版で実行し、結果が同じかを比べます。最後の行が `不一致 0` なら合格です。
 - IntelliJ のプラグインは [editors/intellij](editors/intellij) にあります。処理系とは別のビルドで、`src/main` のソースをそのまま使います。
 - ブラウザーで試すページは [playground](playground) にあります。`gradlew playground` で、処理系の jar と合わせて `build/playground` に書き出します。`master` にプッシュすると、GitHub Actions が GitHub Pages に公開します。処理系は、ブラウザー用の JVM の [CheerpJ](https://cheerpj.com/) で動きます。
 - `javaapi` は、[java-tests](java-tests) の Cake を jar に書き出し、Java から使って出力を比べます。
 - プッシュとプルリクエストのたびに、GitHub Actions が `parity` と `javaapi` を実行し、不一致があれば失敗にします（[tests.yml](.github/workflows/tests.yml)）。手元でも `-Pstrict` を付けると、不一致があれば失敗で終わります。
+- 配布する `cake-版.zip` は、`gradlew dist` で `build/dist` に書き出します。[gradle.properties](gradle.properties) の版と同じ番号のタグ（`v0.3.0` など）をプッシュすると、GitHub Actions がプラグインの zip と合わせて、Releases に下書きを作ります（[release.yml](.github/workflows/release.yml)）。
 
 ## ライセンス
 

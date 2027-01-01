@@ -1,0 +1,24 @@
+#!/bin/sh
+# Cake を動かす。Java 24 以上が必要（JAVA_HOME があればそれを、なければ PATH の java を使う）
+
+# シンボリックリンクをたどって、このファイルのある場所を求める
+self=$0
+while [ -h "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+home=$(cd "$(dirname "$self")/.." && pwd -P) || exit 1
+
+if [ -n "$JAVA_HOME" ] && [ -x "$JAVA_HOME/bin/java" ]; then
+    java=$JAVA_HOME/bin/java
+elif command -v java >/dev/null 2>&1; then
+    java=java
+else
+    echo "Java が見つかりません。Java 24 以上を入れて、PATH に加えるか JAVA_HOME に場所を設定してください" >&2
+    exit 1
+fi
+
+exec "$java" -Xss8m -cp "$home/lib/launcher.jar:$home/lib/cake.jar:$home/lib/kotlin-stdlib.jar" org.crpth.cake.launcher.Launcher "$@"

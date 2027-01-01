@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
 
 plugins {
@@ -6,7 +7,8 @@ plugins {
 }
 
 group = "org.crpth"
-version = "0.2.0"
+// 版は、処理系と同じ（リポジトリの gradle.properties）
+version = Properties().apply { rootDir.resolve("../../gradle.properties").inputStream().use(::load) }.getProperty("version")
 
 repositories {
     mavenCentral()
@@ -57,6 +59,8 @@ tasks {
             include("kotlin-stdlib-*.jar")
             into(pluginName.map { "$it/runtime" })
         }
+        from(rootDir.resolve("../../LICENSE")) { into(pluginName) }
+        from(rootDir.resolve("../../distribution/licenses")) { into(pluginName.map { "$it/licenses" }) }
     }
     test {
         systemProperty("cake.repository", rootDir.resolve("../..").canonicalPath)

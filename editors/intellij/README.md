@@ -14,10 +14,10 @@
 
 ## 入れ方
 
-1. このフォルダーで `gradlew buildPlugin` を実行します。`build/distributions/` に zip ができます。
+1. [Releases](https://github.com/Green-Cake/cakelang/releases) から `cakelang-intellij-版.zip` をダウンロードします。展開はしません。
 2. IntelliJ の Settings → Plugins → 歯車 → Install Plugin from Disk… で、その zip を選びます。
 
-はじめてのビルドでは、IntelliJ の本体をダウンロードします。入っている IntelliJ を使うなら、`-Pidea=フォルダー` で場所を渡してください。
+自分で zip を作るには、このフォルダーで `gradlew buildPlugin` を実行します。`build/distributions/` にできます。はじめてのビルドでは、IntelliJ の本体をダウンロードします。入っている IntelliJ を使うなら、`-Pidea=フォルダー` で場所を渡してください。
 
 ```
 gradlew buildPlugin "-Pidea=C:/Program Files/JetBrains/IntelliJ IDEA"

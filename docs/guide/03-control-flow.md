@@ -154,7 +154,7 @@ unit ~ outln
 // => 134
 ```
 
-**引数を書かず `it` を使うブロックの `return` は、外側の関数から戻ります。** Java のループの中の `return` と同じです。
+**引数を書かず `it` を使うブロックの `return` は、外側の関数から戻ります。** Java のループの中の `return` と同じです。`for` のように[その場で実行する関数](02-functions.md#return)に渡すブロックでだけ書けます。
 
 ```java
 static String square(int n) {

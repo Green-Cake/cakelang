@@ -100,6 +100,6 @@ fun TypeExpr.portable(): TypeExpr = when (this) {
         path.size == 1 && path[0] in simpleNames -> this
         else -> TypeExpr.Name(listOf("_"), emptyList(), false, pos)
     }
-    is TypeExpr.Fn -> TypeExpr.Fn(param.portable(), result.portable(), pos)
+    is TypeExpr.Fn -> TypeExpr.Fn(param.portable(), result.portable(), pos, inline)
     is TypeExpr.JClass -> TypeExpr.Name(listOf("_"), emptyList(), false, pos)
 }

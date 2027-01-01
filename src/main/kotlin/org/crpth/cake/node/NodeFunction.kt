@@ -23,6 +23,9 @@ class NodeFunction(
     var boxResult: TypeExpr? = null
 
 
+    /** 引数に inline が付いている（受け取った関数を、その場で実行するか、実行しない）*/
+    var inline = false
+
     /** 書いた引数の数（{ x, y | … } なら 2。{ x | { y | … } } は 1）*/
     var arity = 1
 

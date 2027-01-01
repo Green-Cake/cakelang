@@ -31,6 +31,18 @@ class NodeVarDecl(
     var init: INode = if (typeAnn == null) init else passTypes(init, typeAnn)
         private set
 
+    init {
+        // { inline f | … } の印を、書いた型のほうにも付ける
+        var t = typeAnn
+        var f = (this.init as? NodeFunction)
+        var left = f?.arity ?: 0
+        while (t is TypeExpr.Fn && f != null) {
+            if (f.inline) t.inline = true
+            t = t.result
+            f = if (--left > 0) f.block.children.singleOrNull() as? NodeFunction else null
+        }
+    }
+
     /** trait の型 t のメンバーの実装として、その場に書いた関数に型を写す */
     fun implementing(t: TypeExpr) { if (typeAnn == null) init = passTypes(init, t.portable()) }
 

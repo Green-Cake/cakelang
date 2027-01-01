@@ -18,6 +18,7 @@
 | `Seq<T>` | `List<T>` | 列 |
 | `A -> B` | `Function<A, B>` | 関数 |
 | `A -> B -> C` | `BiFunction<A, B, C>` | 引数が 2 つの関数 |
+| `inline (A -> B) -> C` | なし | [受け取った関数を、その場で実行する](02-functions.md#inline-の引数)関数 |
 | `Box<Int>` | `Box<Integer>` | 型引数を決めた型 |
 | `T!` | `T` | 型引数 |
 | `Self` | その型の名前 | 本体を書いている型 |

@@ -39,6 +39,7 @@ rootProject {
             classpath = sets["test"].runtimeClasspath
             mainClass.set("org.crpth.cake.ParityCheckKt")
             common()
+            jvmArgs("-XX:-OmitStackTraceInFastThrow") // 何度も起きた例外の説明（/ by zero など）を、JVM が省かないようにする
         }
     }
 }

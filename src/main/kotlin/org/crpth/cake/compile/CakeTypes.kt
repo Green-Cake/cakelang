@@ -14,6 +14,7 @@ import java.io.File
 //   単項 = 名前 '!'                   型引数（T!、U! など）
 //        | 名前 ('.' 名前)* ('<' 型 (',' 型)* '>')?
 //        | '(' 型 ')'
+//   引数に付ける inline: inline (A -> B) -> C（受け取った関数を、その場で実行するか、実行しない）
 //        | 単項 '?'                 Maybe<型>（Int?、(Int -> Int)?）
 //        | '`' クラス名 '`'
 //
@@ -39,7 +40,10 @@ sealed class TypeExpr {
     ) : TypeExpr()
 
     /** A -> B */
-    class Fn(val param: TypeExpr, val result: TypeExpr, override val pos: SourcePos?) : TypeExpr()
+    class Fn(val param: TypeExpr, val result: TypeExpr, override val pos: SourcePos?, inline: Boolean = false) : TypeExpr() {
+        /** inline (A -> B) -> C: 引数の関数を、その場で実行するか、実行しない */
+        var inline = inline
+    }
 
     /** `java.lang.StringBuilder` */
     class JClass(val className: String, override val pos: SourcePos?) : TypeExpr()
@@ -47,7 +51,7 @@ sealed class TypeExpr {
     override fun toString(): String = when (this) {
         is Name -> if (isParam) "${path[0]}!"
         else path.joinToString(".") + if (args.isEmpty()) "" else args.joinToString(", ", "<", ">")
-        is Fn -> (if (param is Fn) "($param)" else "$param") + " -> " + result
+        is Fn -> (if (inline) "inline " else "") + (if (param is Fn) "($param)" else "$param") + " -> " + result
         is JClass -> "`$className`"
     }
 }
@@ -70,7 +74,7 @@ fun TypeExpr.typeParamNames(): List<String> {
 fun TypeExpr.substParams(map: Map<String, TypeExpr>): TypeExpr = if (map.isEmpty()) this else when (this) {
     is TypeExpr.Name -> if (isParam) map[path[0]] ?: this else if (args.isEmpty()) this
         else TypeExpr.Name(path, args.map { it.substParams(map) }, false, pos)
-    is TypeExpr.Fn -> TypeExpr.Fn(param.substParams(map), result.substParams(map), pos)
+    is TypeExpr.Fn -> TypeExpr.Fn(param.substParams(map), result.substParams(map), pos, inline)
     is TypeExpr.JClass -> this
 }
 

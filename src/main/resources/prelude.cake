@@ -1,11 +1,11 @@
 use `list`
 
 // 関数（や Seq）なら呼び出して、その結果をまた do する。それ以外の値はそのまま
-let do<Seq>: { block | (unit ~ block) ~ do }
-let do<Function>: { block | (unit ~ block) ~ do }
-let do<_>: { v | v }
+let do<Seq>: { inline block | (unit ~ block) ~ do }
+let do<Function>: { inline block | (unit ~ block) ~ do }
+let do<_>: { inline v | v }
 
-let run: { block |
+let run: { inline block |
     unit ~ block
 }
 
@@ -16,8 +16,8 @@ let not: { cond |
 }
 
 // maybeUnit が unit なら block の値、それ以外ならその値: x ~ ifUnit { 代わりの値 }
-let ifUnit<Function, Unit>: { block, u | unit ~ block }
-let ifUnit<Function, _>: { block, v | v }
+let ifUnit<Function, Unit>: { inline block, u | unit ~ block }
+let ifUnit<Function, _>: { inline block, v | v }
 
 let WithIndex: [i@Int, v@_]
 
@@ -25,8 +25,8 @@ let withIndex: { l |
     l ~ mapIndexed! { i, v | (i, v) ~ WithIndex }
 }
 
-let forIndexed: { block |
-    withIndex & (block ~ for)
+let forIndexed: { inline block, xs |
+    xs ~ withIndex ~ (block ~ for)
 }
 
 namespace String {

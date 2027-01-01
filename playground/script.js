@@ -31,7 +31,7 @@ const TOKEN = new RegExp([
   /(?<c>\/\/[^\n]*)/,
   /(?<s>"(?:\\[^]|[^"\\])*"?|`[^`\n]*`?)/,
   /(?<n>\b\d+(?:\.\d+)?[LfF]?\b)/,
-  /(?<k>\b(?:let|var|use|namespace|enum|trait|impl|match|return|self|Self|super|Super|true|false|unit)\b)/,
+  /(?<k>\b(?:let|var|use|namespace|enum|trait|impl|match|return|inline|self|Self|super|Super|true|false|unit)\b)/,
   /(?<t>\b[A-Z]\w*)/,
   /(?<o>=>|->|<-|\.\.<?|&&|\|\||[~@$#?!&|=<>+\-*/%])/,
 ].map(r => r.source).join('|'), 'g');

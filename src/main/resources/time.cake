@@ -27,7 +27,7 @@ let Duration: [nanos@Long] {
     let hours@java.lang.Number -> Self: { n | (n, 3600000000000.0) ~ of }
     let of@java.lang.Number -> Double -> Self: { n, unit1 | (n$doubleValue * unit1) ~ java.lang.Math.round<Double> ~ Self }
     // ブロックの実行にかかった長さ
-    let measure: { block |
+    let measure: { inline block |
         let from@Long: unit ~ java.lang.System.nanoTime
         unit ~ block
         ((unit ~ java.lang.System.nanoTime) - from) ~ Self

@@ -62,7 +62,7 @@ namespace Dicts {
         }
     } }
 
-    let each@(Entry<K!, V!> -> _) -> Node<K!, V!> -> Unit: { f, node | node ~ match {
+    let each@inline (Entry<K!, V!> -> _) -> Node<K!, V!> -> Unit: { f, node | node ~ match {
         Empty => unit
         Leaf[_, es] => { es ~ for { e | e ~ f }; unit }
         Branch[l, r] => { (f, l) ~ each; (f, r) ~ each }
@@ -135,7 +135,7 @@ let Dict: [root@Dicts.Node<K!, V!>, size@Int, next@Int] {
         k ~ self$has ~ if { ((k ~ Dicts.hash, k, $root) ~ Dicts.remove, $size - 1, $next) ~ Self } { self }
     }
     // 今の値（なければ start）を f で変えて入れる: ("a", 0, { n | n + 1 }) ~ d$update
-    let update@K! -> V! -> (V! -> V!) -> Self -> Self: { k, start, f, self | (k, (k ~ self$get ? start) ~ f) ~ self$put }
+    let update@K! -> V! -> inline (V! -> V!) -> Self -> Self: { k, start, f, self | (k, (k ~ self$get ? start) ~ f) ~ self$put }
     // other を上に重ねる（同じキーは other の値）
     let merge@Self -> Self -> Self: { other, self |
         var d: self
@@ -156,9 +156,9 @@ let Dict: [root@Dicts.Node<K!, V!>, size@Int, next@Int] {
 
     // ---------- まとめて ----------
 
-    let each@(K! -> V! -> _) -> Self -> Self: { f, self | self$entries ~ for { e | (e$key, e$value) ~ f }; self }
+    let each@inline (K! -> V! -> _) -> Self -> Self: { f, self | self$entries ~ for { e | (e$key, e$value) ~ f }; self }
     let map@(K! -> V! -> R!) -> Self -> Seq<R!>: { f, self | self$entries$map { e | (e$key, e$value) ~ f } ~ collect }
-    let filter@(K! -> V! -> Bool) -> Self -> Self: { f, self |
+    let filter@inline (K! -> V! -> Bool) -> Self -> Self: { f, self |
         var d@Self: self
         self$entries ~ for { e | (e$key, e$value) ~ f ~ if { unit } { d: e$key ~ d$remove; unit } }
         d
@@ -167,8 +167,8 @@ let Dict: [root@Dicts.Node<K!, V!>, size@Int, next@Int] {
         ((f, $root) ~ Dicts.mapValues, $size, $next) ~ Dict
     }
     // 条件に合うものが 1 つでもあるか、すべて合うか
-    let any@(K! -> V! -> Bool) -> Self -> Bool: { f, self | self$entries$any { e | (e$key, e$value) ~ f } }
-    let all@(K! -> V! -> Bool) -> Self -> Bool: { f, self | self$entries$all { e | (e$key, e$value) ~ f } }
+    let any@inline (K! -> V! -> Bool) -> Self -> Bool: { f, self | self$entries$any { e | (e$key, e$value) ~ f } }
+    let all@inline (K! -> V! -> Bool) -> Self -> Bool: { f, self | self$entries$all { e | (e$key, e$value) ~ f } }
 
     let toJava@Self -> java.util.Map: { self |
         let m: unit ~ java.util.LinkedHashMap<>

@@ -37,7 +37,7 @@ object CakeTypes {
     val IDENT = CakeType("IDENT")
 
     val KEYWORDS = listOf(
-        "let", "var", "use", "namespace", "enum", "trait", "impl", "match", "return",
+        "let", "var", "use", "namespace", "enum", "trait", "impl", "match", "return", "inline",
         "self", "Self", "super", "Super", "true", "false", "unit",
     ).associateWith { CakeType(it) }
     val LET = KEYWORDS.getValue("let")
@@ -48,6 +48,7 @@ object CakeTypes {
     val TRAIT = KEYWORDS.getValue("trait")
     val IMPL = KEYWORDS.getValue("impl")
     val MATCH = KEYWORDS.getValue("match")
+    val INLINE = KEYWORDS.getValue("inline")
     val SELF = KEYWORDS.getValue("self")
 
     val LPAREN = CakeType("(")

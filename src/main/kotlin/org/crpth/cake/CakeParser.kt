@@ -32,7 +32,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
     private val src: String = input.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF")
 
-    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "trait", "impl", "enum", "match", "super", "Super")
+    private val keywords = setOf("var", "let", "true", "false", "use", "namespace", "return", "self", "Self", "unit", "trait", "impl", "enum", "match", "super", "Super", "inline")
 
     // 囲んでいる型の本体ごとに、<- U[…] で継承しているか（super を使えるか）
     private val superCtx = ArrayList<Boolean>()
@@ -479,6 +479,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         try {
             while (true) {
                 skipWs()
+                inlineMark()
                 if (identifier() != null) {
                     skipWs()
                     if (peek() == '@') {
@@ -1086,6 +1087,17 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         }
     }
 
+    /** 引数や型の前の inline（その場で実行する関数だけを受け取る印）。後に名前が続かなければ、読み進めない */
+    private fun inlineMark(): Boolean {
+        val at = pos
+        if (identifier() == "inline") {
+            skipWs()
+            if (peek()?.let { it.isLetter() || it == '_' || it == '(' } == true) return true
+        }
+        pos = at
+        return false
+    }
+
     private fun functionLiteral(): INode {
         pos++ // '{'
         val saved = depth
@@ -1096,11 +1108,14 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
         val params = mutableListOf<CakeArgument>()
         val paramTypes = mutableListOf<TypeExpr?>()
+        val inlines = mutableListOf<Boolean>()
         var ok = false
         while (true) {
 
             skipWs()
+            val inline = inlineMark()
             val name = identifier()
+            inlines += inline
 
             params +=
                 if(name == null)
@@ -1122,11 +1137,13 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
                     is CakeArgument.Single -> {
                         if (p.name == "self") {
                             if (i != params.size - 1) fail("self は最後の引数にだけ使えます")
+                            if (inlines[i]) fail("self に inline は付けられません")
                         } else if (p.name in keywords) {
                             fail("'${p.name}' は引数名にできません")
                         }
                     }
                     is CakeArgument.Destructuring -> {
+                        if (inlines[i]) fail("分解して受け取る引数に inline は付けられません")
                         p.names.firstOrNull { it in keywords }?.let { fail("'$it' は引数名にできません") }
                     }
                     else -> {}
@@ -1187,9 +1204,9 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         if (params.isEmpty()) return NodeFunction(body) // 暗黙の it
 
         // { x, y, z | body } -> { x | { y | { z | body } } }
-        var node = NodeFunction(body, params.last(), paramTypes.last())
+        var node = NodeFunction(body, params.last(), paramTypes.last()).also { it.inline = inlines[params.size - 1] }
         for (i in params.indices.reversed().drop(1)) {
-            node = NodeFunction(NodeBlock(listOf(node)), params[i], paramTypes[i])
+            node = NodeFunction(NodeBlock(listOf(node)), params[i], paramTypes[i]).also { it.inline = inlines[i] }
         }
         node.arity = params.size
         return node
@@ -1539,13 +1556,15 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
     private fun typeExpr(): TypeExpr {
         val at = pos
+        val inline = inlineMark()
         val left = typeUnary()
         skipWs()
         if (src.startsWith("->", pos)) {
             pos += 2
             skipAllWs()
-            return TypeExpr.Fn(left, typeExpr(), locate(at))
+            return TypeExpr.Fn(left, typeExpr(), locate(at), inline)
         }
+        if (inline) fail("inline は、関数の引数の型に付けます（inline (A -> B) -> C）")
         return left
     }
 

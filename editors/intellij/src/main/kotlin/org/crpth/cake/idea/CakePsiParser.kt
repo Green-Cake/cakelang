@@ -182,6 +182,7 @@ class CakePsiParser : PsiParser {
                     when {
                         at(T.COMMA) -> { name = true; b.advanceLexer() }
                         !name -> typeItem()
+                        at(T.INLINE) -> b.advanceLexer()
                         at(T.IDENT) -> { name = false; binding() }
                         at(T.LPAREN) -> { name = false; pattern() }
                         else -> { name = false; b.advanceLexer() }

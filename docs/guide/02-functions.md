@@ -236,7 +236,52 @@ let sign@Int -> String: { n |
 // => [負, 0, 正]
 ```
 
+外側の関数へ戻る `return` は、**その場で実行する関数**に渡す `{ … }` の中にだけ書けます。組み込みでは `if`、`for`、`loop`、`repeat`、`match`、`try`、`$each`、`$any` などです。あとで呼ばれるかもしれない所に書くと、型エラーになります。そのとき、戻り先の関数はもう終わっているかもしれないからです。使うときに計算する `$map` や `$filter`、型の分からない関数、Java のメソッドにも渡せません。
+
+```cake-error
+let keep: { n | { return n } }   // 関数を返す
+// 型エラー: この return は外側の関数へ戻りますが
+```
+
+Java のラムダ式の `return` は、いつもそのラムダ式から戻ります。Cake でも、引数を書いた関数の `return` はその関数から戻るだけなので、どこにでも渡せます。
+
 ループの中での使い方は、[制御の流れ](03-control-flow.md#ループの途中で抜ける)にあります。
+
+## `inline` の引数
+
+自分で書いた関数に、外側へ戻る `return` を書いたブロックを渡せるようにするには、引数に `inline` を付けます。受け取った関数を、その場で実行するか、実行しないという約束です。
+
+```cake
+let unless: { inline block, cond |
+    cond ~ if { unit } { unit ~ block }
+}
+let sign2@Int -> String: { n |
+    n > 0 ~ unless { return "0 か負" }     // sign2 から戻る
+    "正"
+}
+#(3, 0)$map { n | n ~ sign2 } ~ outln
+// => [正, 0 か負]
+```
+
+型には `inline (引数の型) -> …` と書きます。trait のメソッドにも付けられます。
+
+```cake
+let eachTwice@inline (Int -> Unit) -> Seq<Int> -> Unit: { f, xs |
+    xs ~ for { x | x ~ f; x ~ f }
+}
+#(1, 2) ~ eachTwice { x | x ~ out }
+unit ~ outln
+// => 1122
+```
+
+`inline` の引数にできるのは、呼ぶことと、ほかの `inline` の引数や `for` などに渡すことだけです。返す、変数に入れる、`$map` に渡すなどは、型エラーになります。
+
+```cake-error
+let later: { inline f | { unit ~ f } }
+// 型エラー: inline の引数 f は、あとで呼ばれるかもしれない関数の中では使えません
+```
+
+Java には、これにあたるものがありません（Kotlin の `inline` 関数に近いものです）。`inline` を付けても、速さは変わりません。
 
 ## 再帰と、宣言の順番
 

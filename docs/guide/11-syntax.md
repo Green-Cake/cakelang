@@ -46,6 +46,7 @@
 | `xs#i` | 要素の取り出し | [T? と Seq](05-maybe-and-seq.md#seq--変えられない列) |
 | `a..b`、`a..<b` | 範囲 | [制御の流れ](03-control-flow.md#for-と範囲) |
 | `a ? b` | 値がないか、失敗なら `b` | [T? と Seq](05-maybe-and-seq.md) |
+| `{ inline f \| … }` | その場で実行する関数を受け取る引数 | [関数](02-functions.md#inline-の引数) |
 | `match { パターン => 式 }` | パターンで分ける関数 | [enum と match](06-enum-and-match.md#match) |
 | `match { パターン \| 条件 => 式 }` | 条件の付いた枝 | [enum と match](06-enum-and-match.md#条件を付ける) |
 | `java.lang.Math`、`` `java.lang.Math` `` | Java のクラス | [モジュールと Java](10-modules-and-java.md#java-のクラスを使う) |

@@ -123,7 +123,7 @@ a: 2
 
 名前には文字、数字、`_` を使えます。日本語も使えます。次の語はキーワードなので、変数名にできません。
 
-`let` `var` `true` `false` `unit` `use` `namespace` `return` `self` `Self` `super` `Super` `trait` `impl` `enum` `match`
+`let` `var` `true` `false` `unit` `use` `namespace` `return` `self` `Self` `super` `Super` `trait` `impl` `enum` `match` `inline`
 
 `if`、`for`、`map`、`size` などは、キーワードではなく組み込みの関数です。ファイルの直下では同じ名前を宣言できませんが、ブロックの中や、型と `namespace` のメンバーには使えます。型の名前は大文字で始めます。
 

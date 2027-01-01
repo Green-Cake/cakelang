@@ -104,6 +104,19 @@ let swap<A!, B!>@(A! -> B! -> Seq) -> B! -> A! -> Seq: { f, b, a | (a, b) ~ f }
 - Java の `<T extends Comparable<T>>` のような制限は書けません。`? extends T` のようなワイルドカードもありません。`Seq<Dog>` は、そのまま `Seq<Animal>` の場所に渡せます。
 - Java と同じく、型引数は型検査だけで使い、実行時には残りません。
 
+型の本体では、`T!` はその型の型引数、`Self` は型引数の付いたその型を指します。Java のインスタンスメソッドの中の `T` と同じです。
+
+```cake
+let Cell: [v@T!] {
+    let with@T! -> Self -> Self: { x, self | x ~ Self }
+}
+let c: (6 ~ (5 ~ Cell)$with)     // Cell<Int>
+c$v + 1 ~ outln
+// => 7
+```
+
+関数の中で、値の型に `T!` と書いたとき（`var y@T!: x`）も、囲んでいる関数の `T!` を指します。
+
 ## 動的な型 `_`
 
 型検査をしたくないところに `_` と書きます。Java の `Object` と違い、キャストせずにメンバーを呼べます。間違っていれば、実行したときにエラーになります。

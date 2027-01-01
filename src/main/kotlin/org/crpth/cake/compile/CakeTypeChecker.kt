@@ -154,7 +154,8 @@ typealias TBroken = TDyn.Broken
 
 sealed class TypeEntity {
     class Builtin(val name: String) : TypeEntity()
-    class Record(val def: TRecordDef) : TypeEntity()
+    /** selfArgs は、レコードの本体の Self のときだけ（そのレコード自身の型引数）*/
+    class Record(val def: TRecordDef, val selfArgs: List<Ty>? = null) : TypeEntity()
     class Java(val clazz: Class<*>, val ctorParams: List<Ty>?) : TypeEntity()
     /** selfArgs は、trait の中の Self のときだけ（その trait 自身の型引数）*/
     class Trait(val def: TTraitDef, val selfArgs: List<Ty>? = null) : TypeEntity()
@@ -228,7 +229,7 @@ class TEnv(
     val fn: FnCtx? = parent?.fn,
     val typeParams: Map<String, TParam> = parent?.typeParams ?: emptyMap(),
     val prefix: String = parent?.prefix ?: "",
-    /** 囲んでいる trait の型引数の名前。中の let の型に書いた T! は、let のものではなく trait のものを指す */
+    /** 囲んでいる trait や型の型引数の名前。中の let の型に書いた T! は、let のものではなく trait や型のものを指す */
     val ownerParams: Set<String> = parent?.ownerParams ?: emptySet(),
 ) {
     fun find(name: String): Binding? = vars[name] ?: parent?.find(name)
@@ -1109,7 +1110,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 val d = e.def
                 when {
                     args.size == d.params.size -> TRec(d, args)
-                    args.isEmpty() -> TRec(d, d.params.map { TDyn }) // 型引数を省略すると Dyn
+                    args.isEmpty() -> entityTy(e) // 型引数を省略すると Dyn
                     else -> errAt(te.pos, "${d.name} の型引数は ${d.params.size} 個です")
                 }
             }
@@ -1125,7 +1126,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             "Function" -> TFun(TDyn, TDyn)
             else -> TCon(e.name)
         }
-        is TypeEntity.Record -> TRec(e.def, e.def.params.map { TDyn })
+        is TypeEntity.Record -> TRec(e.def, e.selfArgs ?: e.def.params.map { TDyn })
         is TypeEntity.Java -> javaTy(e.clazz)
         is TypeEntity.Trait -> TTrait(e.def, e.selfArgs ?: e.def.params.map { TDyn }, isSelf = e.selfArgs != null)
         is TypeEntity.Enum -> TEnum(e.def, e.selfArgs ?: e.def.params.map { TDyn })
@@ -1219,9 +1220,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun declScheme(c: NodeVarDecl, env: TEnv): Scheme {
         // @Add<Int, T!> の T は、型の本体の T
         val owned = if (c.operator == null) emptyList() else currentSelf?.params.orEmpty().toList()
-        val ps = c.typeParams.filter { p -> p !in env.ownerParams && owned.none { it.name == p } }.map { param(it) }
+        // 関数でない値の型（var d@Dict<K!, Int> など）の K! は、囲んでいる関数に K! があればそれを指す
+        val outer = if (c.typeAnn is TypeExpr.Fn) env.ownerParams else env.ownerParams + env.typeParams.keys
+        val ps = c.typeParams.filter { p -> p !in outer && owned.none { it.name == p } }.map { param(it) }
         val envT = TEnv(env, typeParams = env.typeParams + (owned + ps).associateBy { it.name })
-        return Scheme(ps, resolveType(c.typeAnn!!, envT))
+        // 型の本体のメンバー: 本体の中からも、違う型引数の値に対して使えるように、型の型引数についても一般化しておく
+        val self = currentSelf?.takeIf { c.operator == null && env.vars === it.ns.members }?.params.orEmpty()
+        return Scheme(self + ps, resolveType(c.typeAnn!!, envT))
     }
 
     private fun selfChainOfInit(init: INode) = if (init is NodeFunction) CakeLinker.selfChainOf(init) else 0
@@ -1260,18 +1265,20 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     private fun drainBodies() {
         while (pendingBodies.isNotEmpty()) {
-            val (def, body, env) = pendingBodies.removeAt(0)
+            val (def, body, outer) = pendingBodies.removeAt(0)
+            // 本体の T! と Self は、この型の型引数を指す
+            val env = TEnv(outer, typeParams = outer.typeParams + def.params.associateBy { it.name }, ownerParams = def.params.map { it.name }.toSet())
             val prev = currentSelf
             currentSelf = def
             try {
                 if (def.incomplete && !def.inherits) def.ns.members["Super"] = brokenBinding()
                 if (!soft { prepareInherit(def, body, env) }) def.incomplete = true
                 body?.let { announceTraits(def, it, env) }
-                body?.let { checkNsBody(def.ns, it, env, TTypeValue(TypeEntity.Record(def))) }
+                body?.let { checkNsBody(def.ns, it, env, TTypeValue(TypeEntity.Record(def, def.params))) }
             } finally { currentSelf = prev }
             checkFieldTraits(def)
             warnNoHash(def)
-            if (def.baseOf != null) generalize(def.ns, def.params)
+            generalize(def.ns, def.params)
             def.parent?.takeIf { it.baseOf != null }?.let { checkVariant(def, it) }
         }
     }
@@ -2888,13 +2895,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         typeParams = env.typeParams + def.params.associateBy { it.name },
         ownerParams = env.ownerParams + def.params.map { it.name })
 
-    /** 本体の検査が済んだメンバーの型を、trait の型引数について一般化する（使うたびに型引数を決める）*/
+    /** 本体の検査が済んだメンバーの型を、trait や型の型引数について一般化する（使うたびに型引数を決める）*/
     private fun generalize(def: TTraitDef) = generalize(def.ns, def.params)
 
     private fun generalize(ns: NsInfo, params: List<TParam>) {
         if (params.isEmpty()) return
         for (e in ns.members.entries) {
             val b = e.value
+            for (c in b.cands) if (c.decl.operator == null) c.scheme?.let { s -> if (params[0] !in s.params) c.scheme = Scheme(params + s.params, s.ty) }
             if (e.key == "Self" || params[0] in b.scheme.params) continue
             e.setValue(Binding(Scheme(params + b.scheme.params, b.scheme.ty), b.mutable, b.selfChain, b.decl, b.forward, b.overload, b.cands))
         }
@@ -3331,11 +3339,25 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                     generalize(e.def)
                     return TNs(e.def.ns)
                 }
-                nsOfValue(t)!! to t
+                // 型引数のある型への追加も同じ
+                val (params, me) = when (val e = t.of) {
+                    is TypeEntity.Record -> e.def.params to TypeEntity.Record(e.def, e.def.params)
+                    is TypeEntity.Enum -> e.def.params to TypeEntity.Enum(e.def, e.def.params)
+                    else -> emptyList<TParam>() to t.of
+                }
+                val ns = nsOfValue(t)!!
+                if (params.isNotEmpty()) {
+                    val envT = TEnv(env, typeParams = params.associateBy { it.name }, ownerParams = params.map { it.name }.toSet())
+                    checkNsBody(ns, n.body, envT, TTypeValue(me))
+                    generalize(ns, params)
+                    return TNs(ns)
+                }
+                ns to t
             }
             else -> err(n, "namespace ${n.name}: 同じ名前の変数が既にあります")
         }
-        checkNsBody(ns, n.body, env, self)
+        // 型の本体の中の namespace: T! は、外側の型のものではなく、その let のもの
+        checkNsBody(ns, n.body, TEnv(env, typeParams = emptyMap(), ownerParams = emptySet()), self)
         return TNs(ns)
     }
 

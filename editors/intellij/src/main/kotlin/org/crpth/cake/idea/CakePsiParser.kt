@@ -161,7 +161,7 @@ class CakePsiParser : PsiParser {
             while (!closing()) {
                 if (at(T.COMMA, T.SEMICOLON)) { b.advanceLexer(); continue }
                 if (open == T.LBRACKET) {
-                    if (at(T.IMPL)) while (!closing() && !at(T.COMMA) && !(at(T.IDENT) && b.lookAhead(1) == T.AT)) b.advanceLexer() // impl<Trait> a@型
+                    if (at(T.IMPL)) while (!closing() && !(at(T.IDENT) && b.lookAhead(1) == T.AT)) if (at(T.IDENT)) reference() else b.advanceLexer() // impl<Trait<A, B>> a@型
                     if (at(T.IDENT) && b.lookAhead(1) == T.AT) { field(); continue }
                 }
                 expression(inGroup = true)
@@ -224,7 +224,12 @@ class CakePsiParser : PsiParser {
             when {
                 at(T.LPAREN, T.LBRACKET, T.LMATRIX) -> node(T.GROUP) {
                     val (end, text) = closer(type)
+                    val matrix = at(T.LMATRIX)
                     b.advanceLexer()
+                    if (matrix && !closing()) { // [| r x c |] の x は、名前ではない
+                        pattern()
+                        if (at(T.IDENT) && b.tokenText == "x") b.advanceLexer()
+                    }
                     while (!closing()) pattern()
                     close(end, text)
                 }

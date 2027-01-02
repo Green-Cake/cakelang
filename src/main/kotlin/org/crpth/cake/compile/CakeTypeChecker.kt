@@ -2129,11 +2129,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     private fun dollar(n: NodeDollar, env: TEnv): Ty {
         if (n.viaSuper) {
             if (n.name == CakeCheck.CARET) { superTy()?.let { caret(it) }; return TDyn }
+            superTy()?.let { noteUse(n.pos, n.name, it) }
             return superDollar(n, env)
         }
         val target = n.target ?: return TDyn // self も it もない $x（実行時のエラー）
         val t = prune(inferTarget(target, env))
         if (n.name == CakeCheck.CARET) { caret(t); return TDyn }
+        noteUse(n.pos, n.name, t)
         if (t is TDyn || t is TFun) return TDyn
         // T? と Result<T> に共通のメンバー（trait Box）
         builtinBox(t)?.let { b ->
@@ -2313,8 +2315,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     }
 
     /** キャレットを囲む関数を、渡された値の型を引数の型とみなして、もう一度調べる */
-    private fun guessFromCalls() {
-        val outer = caretFrames
+    private fun guessFromCalls(outer: List<Frame> = caretFrames) {
         val known = outer.associate { it.f to passed[it.f].orEmpty().map { t -> prune(t) }.filter { t -> isClear(t) }.distinct() }.filterValues { it.isNotEmpty() }
         val start = outer.firstOrNull { it.f in known } ?: return
         val (self, body) = currentSelf to bodySelf
@@ -2345,6 +2346,49 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val ts = caretTypes.map { prune(it) }.filter { isClear(it) }.distinct()
         if (ts.isEmpty()) return null
         return ts.flatMap { membersOf(it) }.distinctBy { it.name }
+    }
+
+    /** $名前 と [名前: 値] の位置と名前 → 左の値の型（同じ所を、違う型で何度か調べることもある）*/
+    private val usedOn = LinkedHashMap<Pair<SourcePos, String>, MutableList<Ty>>()
+    private val usedIn = HashMap<Pair<SourcePos, String>, List<Frame>>()
+
+    private fun noteUse(pos: SourcePos?, name: String, t: Ty) {
+        if (!guessing || pos == null) return
+        usedOn.getOrPut(pos to name) { ArrayList() } += t
+        usedIn[pos to name] = frames.toList()
+    }
+
+    /** メンバーを使っている所と、左の値の型。型の分からない所は入れない */
+    fun memberUses(): List<CakeCheck.Use> {
+        fun unclear(k: Pair<SourcePos, String>) = usedOn.getValue(k).none { isClear(it) }
+        repeat(2) { // 渡した値から分かった型で、その先の型も分かることがある
+            val tried = HashSet<NodeFunction>()
+            for (k in usedOn.keys.toList()) if (unclear(k)) usedIn[k]?.takeIf { it.isNotEmpty() && tried.add(it.last().f) }?.let { guessFromCalls(it) }
+        }
+        return usedOn.mapNotNull { (k, ts) ->
+            val owners = ts.map { prune(it) }.filter { isClear(it) }.flatMap { owners(it, k.second) }.distinct()
+            if (owners.isEmpty()) null else CakeCheck.Use(k.first.file, k.first.line, k.first.col, k.second, owners)
+        }
+    }
+
+    /** 型 t の値のメンバー name を探す型の並び（自分、trait、親の順）。どのバリアントか分からない enum の値なら、バリアントごとに */
+    private fun owners(t: Ty, name: String): List<List<CakeCheck.Owner>> {
+        fun of(d: TTraitDef) = CakeCheck.Owner(d.name, d.node?.pos)
+        fun of(d: TEnumDef) = CakeCheck.Owner(d.name, d.node?.pos)
+        fun chain(d: TRecordDef) = d.ancestors().flatMap { x -> listOf(x.baseOf?.let { of(it) } ?: CakeCheck.Owner(x.name, x.node?.pos)) + x.traits.map { of(it) } + listOfNotNull(x.enumOf?.let { of(it) }) }.toList()
+        val seq = if (seqElem(t) != null) listOf(CakeCheck.Owner("Seq", null)) else emptyList()
+        return when {
+            t is TRec -> listOf(chain(t.def) + seq)
+            t is TEnum -> {
+                val common = listOf(of(t.def)) + t.def.base?.traits.orEmpty().map { of(it) }
+                val own = t.def.variants.values.filter { v -> name in v.ns.members || v.fields.any { it.first == name } }
+                if (own.isEmpty() || t.def.base?.let { name in it.ns.members } == true) listOf(common + seq) else own.map { chain(it) }
+            }
+            t is TTrait -> listOf(listOf(of(t.def)))
+            t is TJava -> listOf(listOf(CakeCheck.Owner(t.clazz.simpleName, null)) + seq)
+            t is TCon -> listOf(listOf(CakeCheck.Owner(t.name, null)) + seq)
+            else -> emptyList()
+        }
     }
 
     /** 型 t の値に $ で付けられる名前。型は、実際に付けてみて調べる */
@@ -3742,8 +3786,8 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** 静的に型が決まったコピー（コンパイル版は、レコードのクラスを直接 new する）*/
     val copyDefs = IdentityHashMap<NodeCopy, TRecordDef>()
 
-    /** s ~ [x: v, …] の型。フィールドの名前と値の型を検査する */
-    private fun copyType(n: NodeCopy, s0: Ty, env: TEnv): Ty {
+    /** s ~ [x: v, …] の型。フィールドの名前と値の型を検査する。path は、[look$bins: 5] の中なら "look$" */
+    private fun copyType(n: NodeCopy, s0: Ty, env: TEnv, path: String = ""): Ty {
         var s = prune(s0)
         val type = n.type?.let { tn ->
             val tv = prune(infer(tn, env))
@@ -3760,6 +3804,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 else -> err(n, "${type.def.name} の値が必要です（実際: ${showTy(s)}）")
             }
         } else if (type != null) assign(s, type, n)
+        for ((name, _) in n.fields) noteUse(n.pos, path + name, s)
         if (s !is TRec) {
             if (s is TCon || s is TJava || s is TFun) err(n, "[フィールド: 値] でコピーできるのはレコードだけです（実際: ${showTy(s)}）")
             n.fields.forEach { infer(it.second, env) }
@@ -3774,7 +3819,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         for (i in s.def.fields.indices) if (i !in changed) unify(fieldTy(s, i), fieldTy(out, i))
         n.fields.forEachIndexed { j, (name, v) ->
             val to = fieldTy(out, changed[j])
-            if (v is NodeNestedCopy) assign(copyType(v.copy, fieldTy(s, changed[j]), env).also { nodeTypes[v] = it }, to, v, name, Conv.WIDEN)
+            if (v is NodeNestedCopy) assign(copyType(v.copy, fieldTy(s, changed[j]), env, "$path$name$").also { nodeTypes[v] = it }, to, v, name, Conv.WIDEN)
             else checkAssign(v, to, env, name, Conv.WIDEN)
         }
         out.args.forEachIndexed { i, a -> if (prune(a) is TMeta) unify(a, s.args[i]) }

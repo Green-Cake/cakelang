@@ -24,20 +24,41 @@ class CakeReference(element: CakeReferenceElement) : PsiPolyVariantReferenceBase
     override fun multiResolve(incompleteCode: Boolean): Array<ResolveResult> =
         ResolveCache.getInstance(element.project).resolveWithCaching(this, RESOLVER, false, incompleteCode)
 
-    override fun handleElementRename(newElementName: String): PsiElement = element
+    /** オーバーロードのように、一緒に名前を変えるものなら、その 1 つ目 */
+    override fun resolve(): PsiElement? {
+        val found = multiResolve(false).mapNotNull { it.element as? CakeNamed }
+        return found.firstOrNull()?.takeIf { f -> found.size == 1 || found.all { it in CakeMembers.family(f) } }
+    }
+
+    /** trait のメンバーなら、実装を使っている所も */
+    override fun isReferenceTo(e: PsiElement): Boolean =
+        e is CakeNamed && e.name == element.text && multiResolve(false).mapNotNull { it.element as? CakeNamed }.let { r -> r.isNotEmpty() && (e in r || r.any { it in CakeMembers.family(e) }) }
+
+    override fun handleElementRename(newElementName: String): PsiElement {
+        rename(element.firstChild, newElementName)
+        return element
+    }
 
     private companion object {
         val RESOLVER = ResolveCache.PolyVariantResolver<CakeReference> { r, _ ->
-            CakeScopes.resolve(r.element).map { PsiElementResolveResult(it) }.toTypedArray()
+            CakeMembers.resolve(r.element).targets.map { PsiElementResolveResult(it) }.toTypedArray()
         }
     }
 }
 
 class CakeUseReference(use: CakeUse) : PsiReferenceBase<CakeUse>(use, use.pathElement!!.textRangeInParent.let { r -> TextRange(r.startOffset + 1, maxOf(r.startOffset + 1, r.startOffset + 1 + use.path!!.length)) }, true) {
     override fun resolve(): PsiElement? = CakeScopes.usedFile(element)
+
+    /** ファイルの名前を変えたら、`lib/a` の a を変える */
+    override fun handleElementRename(newElementName: String): PsiElement {
+        val path = element.path!!
+        val name = if (path.endsWith(".cake")) newElementName else newElementName.removeSuffix(".cake")
+        rename(element.pathElement!!, "`" + path.substring(0, path.lastIndexOf('/') + 1) + name + "`")
+        return element
+    }
 }
 
-/** 名前がどの宣言を指すかを、名前だけで（型は見ずに）探す */
+/** 名前がどの宣言を指すかを、名前だけで（型は見ずに）探す。型も見るのは CakeMembers */
 object CakeScopes {
     /** 書かなくても読み込まれるもの */
     private val AUTOMATIC = listOf("prelude.cake", "list.cake", "dict.cake", "boxing.cake", "operators.cake")
@@ -46,15 +67,32 @@ object CakeScopes {
 
     fun previous(e: PsiElement): PsiElement? = PsiTreeUtil.skipWhitespacesAndCommentsBackward(e)
 
-    fun position(e: PsiElement): Position = when (previous(e).elementType) {
-        T.DOLLAR -> Position.MEMBER
-        T.DOT -> Position.QUALIFIED
-        else -> if (e.parent.elementType == T.GROUP && e.parent.firstChild.elementType == T.LBRACKET &&
-            PsiTreeUtil.skipWhitespacesAndCommentsForward(e).elementType == T.COLON) Position.COPY else Position.PLAIN
+    fun next(e: PsiElement): PsiElement? = PsiTreeUtil.skipWhitespacesAndCommentsForward(e)
+
+    fun position(e: PsiElement): Position = when {
+        copyPath(e) != null -> Position.COPY
+        previous(e).elementType == T.DOLLAR -> Position.MEMBER
+        previous(e).elementType == T.DOT -> Position.QUALIFIED
+        else -> Position.PLAIN
+    }
+
+    /** [look$bins: 5] の look なら look、bins なら look$bins。コピーの名前でなければ null */
+    fun copyPath(e: PsiElement): String? {
+        if (e.parent.elementType != T.GROUP || e.parent.firstChild.elementType != T.LBRACKET) return null
+        var end: PsiElement? = e
+        while (next(end!!).elementType == T.DOLLAR) end = next(next(end)!!) as? CakeReferenceElement ?: return null
+        if (next(end).elementType != T.COLON) return null
+        var path = e.text
+        var start = e
+        while (previous(start).elementType == T.DOLLAR) { start = previous(previous(start)!!) as? CakeReferenceElement ?: return null; path = start.text + "$" + path }
+        return path.takeIf { previous(start).let { it === e.parent.firstChild || it.elementType == T.COMMA } }
     }
 
     fun resolve(e: CakeReferenceElement): List<CakeNamed> {
         val name = e.text
+        // f@T! の T! は型引数で、T という型ではない。map! は、いちばん外側の名前
+        if (e.nextSibling?.text == "!" && position(e) == Position.PLAIN)
+            return if (name[0].isUpperCase()) emptyList() else visibleFiles(e.containingFile as CakeFile).flatMap(::declared).filter { it.name == name }
         return when (position(e)) {
             Position.PLAIN -> plain(e).firstOrNull { it.name == name }?.let { first ->
                 // オーバーロードと、型と同じ名前の namespace は、並べて出す
@@ -79,6 +117,7 @@ object CakeScopes {
                 scope.elementType == T.BLOCK -> yieldAll(ordered(scope, child))
                 scope.elementType == T.ARM -> yieldAll(bindings(scope))
                 scope is CakeDeclaration -> yieldAll(scope.fields)
+                scope is CakeNamed && scope.kind == T.VARIANT -> yieldAll(membersOf(scope).filter { it.kind == T.FIELD })
             }
             // 型の本体と、同じ名前の namespace は、同じ 1 つの場所
             if (scope is CakeNamed && (scope is CakeDeclaration && scope.isType || scope.kind == T.NAMESPACE_DECLARATION))

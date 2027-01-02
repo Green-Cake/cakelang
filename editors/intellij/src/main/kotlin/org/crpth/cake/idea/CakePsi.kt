@@ -9,6 +9,8 @@ import com.intellij.psi.FileViewProvider
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiNameIdentifierOwner
 import com.intellij.psi.PsiReference
+import com.intellij.psi.search.LocalSearchScope
+import com.intellij.psi.search.SearchScope
 import com.intellij.psi.util.PsiTreeUtil
 import com.intellij.psi.util.elementType
 import com.intellij.util.IncorrectOperationException
@@ -45,7 +47,15 @@ open class CakeNamed(node: ASTNode) : CakeElement(node), PsiNameIdentifierOwner 
 
     /** 残りを受け取る _rest の名前は rest */
     override fun getName(): String? = nameIdentifier?.text?.let { if (kind == T.BINDING) it.removePrefix("_") else it }
-    override fun setName(name: String): PsiElement = throw IncorrectOperationException("Cake の名前の変更には、まだ対応していません")
+    override fun setName(name: String): PsiElement {
+        val leaf = nameIdentifier ?: throw IncorrectOperationException("名前がありません")
+        rename(leaf, if (kind == T.BINDING && leaf.text.startsWith("_")) "_$name" else name)
+        return this
+    }
+
+    /** ブロックの中の名前は、そのファイルだけで使う */
+    override fun getUseScope(): SearchScope =
+        if (kind == T.BINDING && parent !is CakeFile || parent.elementType == T.BLOCK && CakeMembers.owner(this) == null) LocalSearchScope(containingFile) else super.getUseScope()
     override fun getTextOffset() = nameIdentifier?.textOffset ?: super.getTextOffset()
 
     /** 名前の後の値や本体を除いた部分 */

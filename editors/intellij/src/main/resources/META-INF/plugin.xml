@@ -3,8 +3,8 @@
     <name>Cake</name>
     <vendor url="https://github.com/Green-Cake/cakelang">Green-Cake</vendor>
     <description><![CDATA[
-        <p>Support for the <a href="https://github.com/Green-Cake/cakelang">Cake</a> programming language: highlighting, type errors while you type, running, navigation, and completion and hints based on types.</p>
-        <p>プログラミング言語 Cake のための機能です。色付け、書いている途中の構文エラーと型エラーの表示、実行、宣言への移動、型を見た補完、型の表示ができます。処理系も入っているので、ほかに用意するものはありません。</p>
+        <p>Support for the <a href="https://github.com/Green-Cake/cakelang">Cake</a> programming language: highlighting, type errors while you type, running, navigation, find usages, rename, and completion and hints based on types.</p>
+        <p>プログラミング言語 Cake のための機能です。色付け、書いている途中の構文エラーと型エラーの表示、実行、宣言への移動、使っている所の検索、名前の変更、型を見た補完、型の表示ができます。処理系も入っているので、ほかに用意するものはありません。</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
@@ -24,6 +24,10 @@
         <completion.contributor language="Cake" implementationClass="org.crpth.cake.idea.CakeCompletion"/>
         <typedHandler implementation="org.crpth.cake.idea.CakeAutoPopup"/>
         <lang.documentationProvider language="Cake" implementationClass="org.crpth.cake.idea.CakeDocumentation"/>
+        <lang.findUsagesProvider language="Cake" implementationClass="org.crpth.cake.idea.CakeFindUsages"/>
+        <findUsagesHandlerFactory implementation="org.crpth.cake.idea.CakeFindUsagesFactory"/>
+        <lang.namesValidator language="Cake" implementationClass="org.crpth.cake.idea.CakeNames"/>
+        <renamePsiElementProcessor implementation="org.crpth.cake.idea.CakeRename"/>
         <vetoRenameCondition implementation="org.crpth.cake.idea.CakeRenameVeto"/>
         <configurationType implementation="org.crpth.cake.idea.CakeRunType"/>
         <runConfigurationProducer implementation="org.crpth.cake.idea.CakeRunProducer"/>

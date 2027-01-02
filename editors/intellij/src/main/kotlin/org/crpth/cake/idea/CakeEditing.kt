@@ -27,7 +27,6 @@ import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.util.Condition
 import com.intellij.pom.Navigatable
 import com.intellij.psi.PsiElement
 import com.intellij.psi.PsiFile
@@ -57,10 +56,6 @@ class CakeBraceMatcher : PairedBraceMatcher {
 class CakeQuoteHandler : SimpleTokenSetQuoteHandler(T.STRING, T.PATH)
 
 /** 名前の変更は、型を見ずに書き換えると別のものまで変わるので、まだ使えないようにする */
-class CakeRenameVeto : Condition<PsiElement> {
-    override fun value(e: PsiElement) = e is CakeNamed
-}
-
 class CakeFolding : FoldingBuilderEx(), DumbAware {
     override fun buildFoldRegions(root: PsiElement, document: Document, quick: Boolean): Array<FoldingDescriptor> =
         PsiTreeUtil.collectElements(root) { it.elementType == T.BLOCK && it.lastChild.elementType == T.RBRACE && '\n' in it.text }

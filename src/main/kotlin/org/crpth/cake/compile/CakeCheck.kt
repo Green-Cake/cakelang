@@ -69,6 +69,25 @@ object CakeCheck {
         return run(types + text, name, baseDir, unsaved, true) { _, _, _ -> }?.typeAt(name, line + types.count { it == '\n' }, column, word, param)
     }
 
+    /** メンバー name を探す型。pos は型の中身（[…]、enum、trait）を書いた所で、組み込みと Java の型なら null */
+    data class Owner(val name: String, val pos: SourcePos?)
+
+    /**
+     * メンバーを使っている所。(line, column) は $ か、コピー [名前: 値] の [ の位置で、コピーの name は look$bins のようになることもある。
+     * owners は、型ごとに、メンバーを探す順に並べたもの
+     */
+    class Use(val file: String, val line: Int, val column: Int, val name: String, val owners: List<List<Owner>>)
+
+    /** text の中で、メンバーを使っている所。型の分からない所は入れない。構文エラーがあれば null */
+    @Synchronized
+    fun uses(text: String, name: String, baseDir: File, unsaved: Map<String, String> = emptyMap()): List<Use>? {
+        val types = preludeTypes(text)
+        val added = types.count { it == '\n' }
+        fun own(p: SourcePos) = if (p.file == name) p.copy(line = p.line - added) else p
+        return run(types + text, name, baseDir, unsaved, true) { _, _, _ -> }?.memberUses()?.filter { it.file == name }
+            ?.map { u -> Use(name, u.line - added, u.column, u.name, u.owners.map { c -> c.map { it.copy(pos = it.pos?.let(::own)) } }) }
+    }
+
     /** prelude.cake は型検査の対象ではないので、値の型が分からないと困る関数は、使っていればその型のあるファイルを読み込んでおく */
     private fun preludeTypes(text: String): String =
         if ("readCsv" !in text || "let DataFrame" in text) ""

@@ -1,5 +1,6 @@
 # プッシュとプルリクエストのたびに、インタプリタとコンパイル版の結果を比べ（parity）、
 # 書き出した jar を Java から使えることを確かめる（javaapi）。不一致が 1 つでもあれば失敗になる。
+# 配布する zip は、macOS でも展開して動かす。
 name: Tests
 
 on:
@@ -25,10 +26,37 @@ jobs:
           distribution: temurin
           java-version: 24
       - name: build
-        run: sh gradlew build
+        run: sh gradlew build dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: build/dist
+          if-no-files-found: error
       # cake-tests の中で動かすと、sales.csv を読むテストも中身まで比べられる
       - name: parity
         run: sh gradlew -q -I docs/cake-dev.init.gradle.kts parity -Pstrict -Pcwd=cake-tests --args=.
       - name: javaapi
         if: ${{ !cancelled() }}
         run: sh gradlew -q -I docs/cake-dev.init.gradle.kts javaapi -Pstrict
+
+  # 公開するものと同じく、Linux で作った zip を使う
+  macos:
+    needs: test
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      LC_ALL: en_US.UTF-8
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: 配布する zip を展開して動かす
+        run: |
+          version=$(sed -n 's/^version=//p' gradle.properties | tr -d '\r')
+          sh .github/check-dist.sh "dist/cake-$version.zip" "$version"

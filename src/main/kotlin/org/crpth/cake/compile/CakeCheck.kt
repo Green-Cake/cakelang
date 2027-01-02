@@ -21,14 +21,14 @@ object CakeCheck {
     @Synchronized
     fun check(text: String, name: String, baseDir: File, unsaved: Map<String, String> = emptyMap()): List<Problem> {
         val problems = ArrayList<Problem>()
-        run(text, name, baseDir, unsaved) { message, pos, warning ->
+        run(text, name, baseDir, unsaved, false) { message, pos, warning ->
             problems += Problem(message, pos?.file ?: name, pos?.line ?: 0, pos?.col ?: 0, warning)
         }
         return problems
     }
 
     /** 調べ終わった型検査。構文エラーがあれば null */
-    private fun run(text: String, name: String, baseDir: File, unsaved: Map<String, String>, add: (String, SourcePos?, Boolean) -> Unit): CakeTypeChecker? {
+    private fun run(text: String, name: String, baseDir: File, unsaved: Map<String, String>, guessing: Boolean, add: (String, SourcePos?, Boolean) -> Unit): CakeTypeChecker? {
         val files = StringSourceSet(name, text, baseDir)
         val sources = object : CakeSourceSet by files {
             override fun read(key: String): Pair<String, String> =
@@ -40,6 +40,7 @@ object CakeCheck {
             rt.onWarning = { message, pos -> add(message, pos, true) }
             val program = CakeLinker.collect(sources)
             checker = CakeTypeChecker(rt.scope.localNames().toSet(), rt)
+            checker.guessing = guessing
             checker.check(program)
         } catch (e: CakeError) {
             for (x in e.all) add(x.reason, x.trace.firstOrNull(), false)
@@ -56,15 +57,22 @@ object CakeCheck {
     /** $CARET と書いた所の、左の値のメンバー。構文エラーで読めないか、型が分からなければ null */
     @Synchronized
     fun members(text: String, name: String, baseDir: File, unsaved: Map<String, String> = emptyMap()): List<Member>? =
-        run(text, name, baseDir, unsaved) { _, _, _ -> }?.caretMembers()
+        run(preludeTypes(text) + text, name, baseDir, unsaved, true) { _, _, _ -> }?.caretMembers()
 
     /**
      * (line, column) にある名前 word の型。$word と .word は記号の位置、let はその行の let の位置を渡す。
      * param が 0 以上なら、その位置から始まる関数 { x, y | … } の param 番目の引数の型。分からなければ null
      */
     @Synchronized
-    fun typeAt(text: String, name: String, baseDir: File, line: Int, column: Int, word: String, param: Int = -1, unsaved: Map<String, String> = emptyMap()): String? =
-        run(text, name, baseDir, unsaved) { _, _, _ -> }?.typeAt(name, line, column, word, param)
+    fun typeAt(text: String, name: String, baseDir: File, line: Int, column: Int, word: String, param: Int = -1, unsaved: Map<String, String> = emptyMap()): String? {
+        val types = preludeTypes(text)
+        return run(types + text, name, baseDir, unsaved, true) { _, _, _ -> }?.typeAt(name, line + types.count { it == '\n' }, column, word, param)
+    }
+
+    /** prelude.cake は型検査の対象ではないので、値の型が分からないと困る関数は、使っていればその型のあるファイルを読み込んでおく */
+    private fun preludeTypes(text: String): String =
+        if ("readCsv" !in text || "let DataFrame" in text) ""
+        else "use `dataframe`\n"
 
     /** いつも使える名前（組み込みの関数と型）*/
     @Synchronized

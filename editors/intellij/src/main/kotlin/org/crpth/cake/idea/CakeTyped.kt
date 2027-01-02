@@ -24,7 +24,7 @@ object CakeTyped {
         while (to < text.length && Character.isJavaIdentifierPart(text[to]) && text[to] != '$') to++
         val before = text.substring(0, from) + CakeCheck.CARET
         // 書きかけで全体が読めなければ、ここまでを読む
-        return sequenceOf(before + " " + text.substring(to), before + closing(before)).firstNotNullOfOrNull { t ->
+        return sequenceOf(before + text.substring(to), before + closing(before)).firstNotNullOfOrNull { t ->
             CakeProblems.source(file, t)?.let { s -> attempt(s) { CakeCheck.members(it.text, it.name, it.dir, it.unsaved) } }
         }
     }

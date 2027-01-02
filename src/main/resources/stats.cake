@@ -116,98 +116,6 @@ namespace Stats {
         (lo + hi) / 2.0
     }
 
-    // ---------- 回帰 ----------
-
-    // xs は数の Seq（単回帰）か、列の Seq（重回帰）
-    let regress: { xs, ys |
-        let all: xs ~ collect
-        let many: (all$isEmpty ~ not) && ((all#0, Seq) ~ is)
-        let names: many ~ if { (1..all$size)$map { i | "x" + i } ~ collect } { ("x") ~ seq }
-        (names, many ~ if { all } { all ~ seq }, "y", ys) ~ fit
-    }
-
-    // 名前の付いた列から、最小二乗法で係数を求める（切片を含む）
-    let fit: { names, columns, response@String, ys |
-        let cols: columns$map { c | Plot.num ~ c$map ~ collect } ~ collect
-        let y0: Plot.num ~ (ys ~ collect)$map ~ collect
-        let titles: names ~ collect
-        let count: y0$size
-        cols ~ forIndexed { e |
-            (e$v$size != count) ~ if { panic { "列の長さが違います: " + (titles#(e$i)) + " は " + e$v$size + "、" + response + " は " + count } }
-            (Plot.has ~ e$v$any) ~ if { unit } { panic { "数の列ではありません: " + (titles#(e$i)) } }
-        }
-        (Plot.has ~ y0$any) ~ if { unit } { panic { "数の列ではありません: " + response } }
-        // すべての列に数がある行だけを使う
-        let rows: (0..<count)$filter { r | ((y0#r) ~ Plot.has) && ({ c | (c#r) ~ Plot.has } ~ cols$all) } ~ collect
-        let pick@_ -> Seq<Double>: { c | rows$map { r | (c#r) ? 0.0 } ~ collect }
-        let xs: cols$map { c | c ~ pick } ~ collect
-        (titles, xs, response, y0 ~ pick, count - rows$size) ~ solve
-    }
-
-    let solve@Seq<String> -> Seq<Seq<Double>> -> String -> Seq<Double> -> Int -> _: { names, xs, response, ys, dropped |
-        let n: ys$size
-        let p: xs$size
-        (n < p + 2) ~ if { panic { "データが足りません: 説明変数が " + p + " 個なら、数のそろった行が " + (p + 2) + " 行以上必要です（今は " + n + " 行）" } }
-        // 平均を引いてから QR 分解する（切片は最後に求める）。桁落ちを防ぐため、直交化は 2 回行う
-        let yc: ys ~ centered
-        let q: unit ~ Builder
-        let r: unit ~ Builder                    // R の列
-        p ~ repeat { j |
-            let start: (xs#j) ~ centered
-            var v@Seq<Double>: start
-            let col: (0..j)$map { i | 0.0 } ~ Builder
-            2 ~ repeat { pass |
-                j ~ repeat { i |
-                    let qi@Seq<Double>: q#i
-                    let k: (qi, v) ~ dot
-                    let w: v
-                    v: (0..<n)$map { a | (w#a) - k * (qi#a) } ~ collect
-                    (i, (col#i) + k) ~ col$set
-                }
-            }
-            let size0: (start, start) ~ dot ~ M.sqrt
-            let size: (v, v) ~ dot ~ M.sqrt
-            let magnitude: ((xs#j, xs#j) ~ dot) ~ M.sqrt
-            (size0 <= 0.0000000000001 * magnitude) ~ if { panic { (names#j) + " の値がすべて同じなので、係数を決められません" } }
-            (size <= 0.0000001 * size0) ~ if { panic { (names#j) + " はほかの説明変数の組み合わせで表せるので、係数を決められません（多重共線性）" } }
-            (j, size) ~ col$set
-            col$build ~ r$add
-            let last: v
-            (last$map { a | a / size } ~ collect) ~ q$add
-        }
-        // R の逆行列（列ごと）
-        let inverse@Seq<Seq<Double>>: (0..<p)$map { k |
-            let z: (0..<p)$map { i | 0.0 } ~ Builder
-            (k, 1.0 / ((r#k)#k)) ~ z$set
-            k ~ repeat { step |
-                let i: k - 1 - step
-                var s: 0.0
-                (k - i) ~ repeat { m | s: s + ((r#(i + 1 + m))#i) * (z#(i + 1 + m)) }
-                (i, -s / ((r#i)#i)) ~ z$set
-            }
-            z$build
-        } ~ collect
-        let qty@Seq<Double>: (0..<p)$map { j | let qj@Seq<Double>: q#j; (qj, yc) ~ dot } ~ collect
-        let slopes@Seq<Double>: (0..<p)$map { i |
-            var s: 0.0
-            p ~ repeat { k | s: s + ((inverse#k)#i) * (qty#k) }
-            s
-        } ~ collect
-        // (X'X)^-1。切片の行と列は、平均から求める
-        let means@Seq<Double>: xs$map { x | x ~ average } ~ collect
-        let c@Seq<Seq<Double>>: (0..<p)$map { i | (0..<p)$map { j |
-            var s: 0.0
-            p ~ repeat { k | s: s + ((inverse#k)#i) * ((inverse#k)#j) }
-            s
-        } ~ collect } ~ collect
-        let cm@Seq<Double>: c$map { row | (row, means) ~ dot } ~ collect
-        let first@Seq<Double>: (1.0 / n + ((cm, means) ~ dot)) ~ (cm$map { v | -v })$prepend ~ collect
-        let rest@Seq<Seq<Double>>: (0..<p)$map { i | (-(cm#i)) ~ (c#i)$prepend ~ collect } ~ collect
-        let intercept: (ys ~ average) - ((slopes, means) ~ dot)
-        let coefficients@Seq<Double>: intercept ~ slopes$prepend ~ collect
-        (response, names, xs, ys, coefficients, first ~ rest$prepend ~ collect, dropped) ~ Regression
-    }
-
     // ---------- 表示 ----------
 
     // 有効数字 5 桁。とても小さい数と大きい数は指数で書く
@@ -351,5 +259,98 @@ let Regression: [
     // 予測値と残差。形が見えなければ、直線のあてはめに無理がない
     let residualChart: { self |
         (self$fitted, self$residuals) ~ Chart.scatter ~ ("予測値" ~ Chart.xLabel) ~ ("残差" ~ Chart.yLabel) ~ ((0.0, 0.0) ~ Chart.refLine)
+    }
+}
+
+// 回帰の計算
+namespace Stats {
+    // xs は数の Seq（単回帰）か、列の Seq（重回帰）
+    let regress@_ -> _ -> Regression: { xs, ys |
+        let all: xs ~ collect
+        let many: (all$isEmpty ~ not) && ((all#0, Seq) ~ is)
+        let names: many ~ if { (1..all$size)$map { i | "x" + i } ~ collect } { ("x") ~ seq }
+        (names, many ~ if { all } { all ~ seq }, "y", ys) ~ fit
+    }
+
+    // 名前の付いた列から、最小二乗法で係数を求める（切片を含む）
+    let fit@_ -> _ -> String -> _ -> Regression: { names, columns, response, ys |
+        let cols: columns$map { c | Plot.num ~ c$map ~ collect } ~ collect
+        let y0: Plot.num ~ (ys ~ collect)$map ~ collect
+        let titles: names ~ collect
+        let count: y0$size
+        cols ~ forIndexed { e |
+            (e$v$size != count) ~ if { panic { "列の長さが違います: " + (titles#(e$i)) + " は " + e$v$size + "、" + response + " は " + count } }
+            (Plot.has ~ e$v$any) ~ if { unit } { panic { "数の列ではありません: " + (titles#(e$i)) } }
+        }
+        (Plot.has ~ y0$any) ~ if { unit } { panic { "数の列ではありません: " + response } }
+        // すべての列に数がある行だけを使う
+        let rows: (0..<count)$filter { r | ((y0#r) ~ Plot.has) && ({ c | (c#r) ~ Plot.has } ~ cols$all) } ~ collect
+        let pick@_ -> Seq<Double>: { c | rows$map { r | (c#r) ? 0.0 } ~ collect }
+        let xs: cols$map { c | c ~ pick } ~ collect
+        (titles, xs, response, y0 ~ pick, count - rows$size) ~ solve
+    }
+
+    let solve@Seq<String> -> Seq<Seq<Double>> -> String -> Seq<Double> -> Int -> Regression: { names, xs, response, ys, dropped |
+        let n: ys$size
+        let p: xs$size
+        (n < p + 2) ~ if { panic { "データが足りません: 説明変数が " + p + " 個なら、数のそろった行が " + (p + 2) + " 行以上必要です（今は " + n + " 行）" } }
+        // 平均を引いてから QR 分解する（切片は最後に求める）。桁落ちを防ぐため、直交化は 2 回行う
+        let yc: ys ~ centered
+        let q: unit ~ Builder
+        let r: unit ~ Builder                    // R の列
+        p ~ repeat { j |
+            let start: (xs#j) ~ centered
+            var v@Seq<Double>: start
+            let col: (0..j)$map { i | 0.0 } ~ Builder
+            2 ~ repeat { pass |
+                j ~ repeat { i |
+                    let qi@Seq<Double>: q#i
+                    let k: (qi, v) ~ dot
+                    let w: v
+                    v: (0..<n)$map { a | (w#a) - k * (qi#a) } ~ collect
+                    (i, (col#i) + k) ~ col$set
+                }
+            }
+            let size0: (start, start) ~ dot ~ M.sqrt
+            let size: (v, v) ~ dot ~ M.sqrt
+            let magnitude: ((xs#j, xs#j) ~ dot) ~ M.sqrt
+            (size0 <= 0.0000000000001 * magnitude) ~ if { panic { (names#j) + " の値がすべて同じなので、係数を決められません" } }
+            (size <= 0.0000001 * size0) ~ if { panic { (names#j) + " はほかの説明変数の組み合わせで表せるので、係数を決められません（多重共線性）" } }
+            (j, size) ~ col$set
+            col$build ~ r$add
+            let last: v
+            (last$map { a | a / size } ~ collect) ~ q$add
+        }
+        // R の逆行列（列ごと）
+        let inverse@Seq<Seq<Double>>: (0..<p)$map { k |
+            let z: (0..<p)$map { i | 0.0 } ~ Builder
+            (k, 1.0 / ((r#k)#k)) ~ z$set
+            k ~ repeat { step |
+                let i: k - 1 - step
+                var s: 0.0
+                (k - i) ~ repeat { m | s: s + ((r#(i + 1 + m))#i) * (z#(i + 1 + m)) }
+                (i, -s / ((r#i)#i)) ~ z$set
+            }
+            z$build
+        } ~ collect
+        let qty@Seq<Double>: (0..<p)$map { j | let qj@Seq<Double>: q#j; (qj, yc) ~ dot } ~ collect
+        let slopes@Seq<Double>: (0..<p)$map { i |
+            var s: 0.0
+            p ~ repeat { k | s: s + ((inverse#k)#i) * (qty#k) }
+            s
+        } ~ collect
+        // (X'X)^-1。切片の行と列は、平均から求める
+        let means@Seq<Double>: xs$map { x | x ~ average } ~ collect
+        let c@Seq<Seq<Double>>: (0..<p)$map { i | (0..<p)$map { j |
+            var s: 0.0
+            p ~ repeat { k | s: s + ((inverse#k)#i) * ((inverse#k)#j) }
+            s
+        } ~ collect } ~ collect
+        let cm@Seq<Double>: c$map { row | (row, means) ~ dot } ~ collect
+        let first@Seq<Double>: (1.0 / n + ((cm, means) ~ dot)) ~ (cm$map { v | -v })$prepend ~ collect
+        let rest@Seq<Seq<Double>>: (0..<p)$map { i | (-(cm#i)) ~ (c#i)$prepend ~ collect } ~ collect
+        let intercept: (ys ~ average) - ((slopes, means) ~ dot)
+        let coefficients@Seq<Double>: intercept ~ slopes$prepend ~ collect
+        (response, names, xs, ys, coefficients, first ~ rest$prepend ~ collect, dropped) ~ Regression
     }
 }

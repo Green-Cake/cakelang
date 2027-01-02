@@ -342,6 +342,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** 網羅の検査が静的に済んだ（または要らない）match。実行時には検査しない */
     val matchChecked: MutableSet<NodeMatch> = java.util.Collections.newSetFromMap(IdentityHashMap())
     private var currentSelf: TRecordDef? = null // 本体を検査中のレコード型
+
+    /**
+     * エディタの補完と型の表示のために、型注釈のない引数の型も推測する（self は本体の型、ほかは呼び出しで渡した値の型）。
+     * 推測した型は外れることもあるので、エラーを調べるときは使わない
+     */
+    var guessing = false
+    private var bodySelf: Ty? = null // 本体を検査中の型の値（trait と enum も）
     private val pendingBodies = ArrayList<Triple<TRecordDef, INode?, TEnv>>()
 
     // ---- 継承 ----
@@ -1297,10 +1304,14 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         if (def.has("Eq") && def.ancestors().none { it.has("Hash") }) rt?.warn(Operators.NO_HASH, (def.node?.body as? NodeBlock)?.eqBlock()?.pos ?: def.node?.pos)
     }
 
-    private fun checkNsBody(ns: NsInfo, body: INode, env: TEnv, self: Ty?) {
+    private fun checkNsBody(ns: NsInfo, body: INode, env: TEnv, self: Ty?, instance: Ty? = null) {
         val nsEnv = TEnv(env, vars = ns.members, prefix = ns.name + ".")
         if (self != null) ns.members.putIfAbsent("Self", Binding(Scheme(emptyList(), self), false))
-        if (body is NodeBlock) checkBlock(body.children, nsEnv) else infer(body, nsEnv)
+        val prev = bodySelf
+        bodySelf = instance ?: (self as? TTypeValue)?.let { entityTy(it.of) }
+        try {
+            if (body is NodeBlock) checkBlock(body.children, nsEnv) else infer(body, nsEnv)
+        } finally { bodySelf = prev }
     }
 
     private fun declare(env: TEnv, name: String, b: Binding, n: INode) {
@@ -1327,7 +1338,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 val bodyEnv = TEnv(env, fn = if (f.paramName != null || f.isDestructuring) FnCtx(e.r) else env.fn)
                 bindParam(f, p, bodyEnv)
                 if (isResult(e.r)) guarded += f
-                checkBody(f.block, bodyEnv, e.r)
+                inFunction(f, env) { checkBody(f.block, bodyEnv, e.r) }
                 if (f.paramName == null) prune(p).let { if (it is TMeta) it.ref = UNIT }
                 if (e.inline) f.inline = true
                 if (f.inline) inlineParam(f, p)
@@ -1365,7 +1376,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 if (x.isNotEmpty()) bodyEnv.vars[x] = Binding(Scheme(emptyList(), TDyn), false)
             }
         } else {
-            bodyEnv.vars[f.paramName ?: "it"] = Binding(Scheme(emptyList(), p), false)
+            bodyEnv.vars[f.paramName ?: "it"] = Binding(Scheme(emptyList(), if (guessing) guess(f, p) else p), false)
         }
         paramTypes[f] = p
     }
@@ -1380,7 +1391,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         val ret = fresh()
         val bodyEnv = TEnv(env, fn = if (f.paramName != null || f.isDestructuring) FnCtx(ret) else env.fn)
         bindParam(f, p, bodyEnv)
-        checkBody(f.block, bodyEnv, ret)
+        inFunction(f, env) { checkBody(f.block, bodyEnv, ret) }
         prune(p).let { if (it is TMeta) it.ref = UNIT }
         if (f.inline) inlineParam(f, p)
         return TFun(p, ret, f.inline)
@@ -2024,7 +2035,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     private fun member(n: NodeMember, env: TEnv): Ty {
         val t = prune(inferTarget(n.target, env))
-        if (t is TDyn) return TDyn
+        if (t is TDyn) return if (guessing) preludeMember(n) else TDyn
         if (t is TTypeValue) {
             when (val e = t.of) {
                 is TypeEntity.Record -> {
@@ -2116,10 +2127,13 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     }
 
     private fun dollar(n: NodeDollar, env: TEnv): Ty {
-        if (n.viaSuper) return superDollar(n, env)
+        if (n.viaSuper) {
+            if (n.name == CakeCheck.CARET) { superTy()?.let { caret(it) }; return TDyn }
+            return superDollar(n, env)
+        }
         val target = n.target ?: return TDyn // self も it もない $x（実行時のエラー）
         val t = prune(inferTarget(target, env))
-        if (n.name == CakeCheck.CARET) { caretTypes += selfOr(t, target); return TDyn }
+        if (n.name == CakeCheck.CARET) { caret(t); return TDyn }
         if (t is TDyn || t is TFun) return TDyn
         // T? と Result<T> に共通のメンバー（trait Box）
         builtinBox(t)?.let { b ->
@@ -2214,13 +2228,121 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
 
     /** CakeCheck.CARET という名前を付けた $ の、左辺の型 */
     private val caretTypes = ArrayList<Ty>()
+    private var caretFrames = emptyList<Frame>()
 
-    /** 型の本体の、注釈のない self は、その型とみなす */
-    private fun selfOr(t: Ty, n: INode): Ty = currentSelf?.takeIf { (prune(t) is TMeta || prune(t) is TDyn) && n is NodeVar && n.name == "self" }?.let { it.valueTy(it.params) } ?: t
+    /** 検査中の関数と、それを書いた所の環境 */
+    private class Frame(val f: NodeFunction, val env: TEnv, val self: TRecordDef?, val bodySelf: Ty?)
+    private val frames = ArrayList<Frame>()
+    private val written = IdentityHashMap<NodeFunction, Frame>()
+
+    /** 型注釈のない引数の関数 → 呼び出しで渡した値の型 */
+    private val passed = IdentityHashMap<NodeFunction, MutableList<Ty>>()
+    private val guessed = IdentityHashMap<NodeFunction, Ty>()
+
+    private fun caret(t: Ty) {
+        caretTypes += t
+        caretFrames = frames.toList()
+    }
+
+    private inline fun inFunction(f: NodeFunction, env: TEnv, body: () -> Unit) {
+        if (!guessing) return body()
+        frames += Frame(f, env, currentSelf, bodySelf).also { written[f] = it }
+        try { body() } finally { frames.removeLast() }
+    }
+
+    private fun isClear(t: Ty) = prune(t).let { it !is TDyn && it !is TMeta && it !is TBroken && it !is TFun && it !is TParam && !isCon(it, "Unit") }
+
+    /** 型注釈のない引数の、推測した型。推測できなければ p のまま */
+    private fun guess(f: NodeFunction, p: Ty): Ty =
+        if (f.paramType != null || prune(p).let { it !is TDyn && it !is TMeta }) p
+        else (if (f.paramName == "self") bodySelf else null) ?: guessed[f] ?: p
+
+    private fun calledFunction(target: INode, env: TEnv): INode? = when (target) {
+        is NodeFunction -> target
+        is NodeVar -> env.find(target.name)?.decl?.init
+        is NodeDollar -> dollarMembers[target]?.decl?.init
+        is NodeMember -> (nodeTypes[target.target]?.let { prune(it) } as? TNs)?.ns?.members?.get(target.name)?.decl?.init
+        else -> null
+    }
+
+    /** 検査しない prelude.cake の関数で、値の型が分からないと困るもの（CakeCheck が dataframe を読み込ませる）*/
+    private fun preludeMember(n: NodeMember): Ty {
+        if (n.name != "readCsv" || (n.target as? NodeVar)?.name != "IO") return TDyn
+        return (root.vars["DataFrame"]?.let { prune(it.scheme.ty) } as? TTypeValue)?.let { fn(TDyn, entityTy(it.of)) } ?: TDyn
+    }
+
+    private var rereading = 0
+
+    /** 呼び出し n の値の型 t が分からないとき、渡した値の型を引数の型とみなして、呼ぶ関数を読み直す */
+    private fun guessResult(n: NodeCall, env: TEnv, t: Ty): Ty {
+        if (rereading >= 2 || isClear(t) || prune(t) is TFun) return t
+        val (target, args) = spine(n)
+        val fs = generateSequence(calledFunction(target, env) as? NodeFunction) { it.block.children.singleOrNull() as? NodeFunction }.take(args.size).toList()
+        val frame = fs.firstOrNull()?.let { written[it] } ?: return t
+        val types = fs.indices.map { i -> nodeTypes[args[i]]?.let { prune(it) }?.takeIf { isClear(it) } }
+        if (fs.size < args.size || types.all { it == null }) return t
+        val before = fs.map { guessed[it] }
+        val (self, body) = currentSelf to bodySelf
+        currentSelf = frame.self
+        bodySelf = frame.bodySelf
+        rereading++
+        try {
+            fs.forEachIndexed { i, f -> types[i]?.let { guessed[f] = it } }
+            var r = prune(inferFn(fs[0], frame.env))
+            repeat(args.size + if (target is NodeDollar) 1 else 0) { r = (r as? TFun)?.let { prune(it.r) } ?: return t }
+            return if (isClear(r)) r else t
+        } catch (_: RuntimeException) { // 推測が外れていた
+            return t
+        } finally {
+            rereading--
+            fs.forEachIndexed { i, f -> before[i].let { if (it == null) guessed.remove(f) else guessed[f] = it } }
+            currentSelf = self
+            bodySelf = body
+        }
+    }
+
+    /** 呼び出し n で渡した値の型を、呼ぶ関数の引数ごとに覚える */
+    private fun notePassed(n: NodeCall, env: TEnv) {
+        val (target, args) = spine(n)
+        var f = calledFunction(target, env)
+        for (a in args) {
+            if (f !is NodeFunction) return
+            if (f.paramType == null) nodeTypes[a]?.let { passed.getOrPut(f as NodeFunction) { ArrayList() } += it }
+            f = f.block.children.singleOrNull()
+        }
+    }
+
+    /** キャレットを囲む関数を、渡された値の型を引数の型とみなして、もう一度調べる */
+    private fun guessFromCalls() {
+        val outer = caretFrames
+        val known = outer.associate { it.f to passed[it.f].orEmpty().map { t -> prune(t) }.filter { t -> isClear(t) }.distinct() }.filterValues { it.isNotEmpty() }
+        val start = outer.firstOrNull { it.f in known } ?: return
+        val (self, body) = currentSelf to bodySelf
+        currentSelf = start.self
+        bodySelf = start.bodySelf
+        try {
+            for (i in 0 until minOf(3, known.values.maxOf { it.size })) { // 違う型の値で呼ばれていれば、それぞれで
+                for ((f, ts) in known) guessed[f] = ts[minOf(i, ts.lastIndex)]
+                infer(start.f, start.env)
+                drainBodies()
+            }
+        } catch (_: RuntimeException) { // 推測が外れていた
+        } finally {
+            currentSelf = self
+            bodySelf = body
+        }
+    }
+
+    /** super が指す、親の型 */
+    private fun superTy(): Ty? {
+        val def = currentSelf?.takeIf { it.inherits } ?: return null
+        return def.parent?.let { upcast(TRec(def, def.params), it) } ?: def.javaBase?.let { TJava(it) }
+    }
 
     /** キャレットの前の値のメンバー。型が分からなければ null */
     fun caretMembers(): List<CakeCheck.Member>? {
-        val ts = caretTypes.map { prune(it) }.filter { it !is TDyn && it !is TMeta && it !is TBroken && it !is TFun }.distinct()
+        if (caretTypes.none { isClear(it) }) guessFromCalls()
+        val ts = caretTypes.map { prune(it) }.filter { isClear(it) }.distinct()
         if (ts.isEmpty()) return null
         return ts.flatMap { membersOf(it) }.distinctBy { it.name }
     }
@@ -2388,12 +2510,16 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             }
             val (self, r) = asFun(t, n)
             assign(objTy, self, n, "self")
-            return ps.foldRight(r) { (p, inline), acc -> TFun(p, acc, inline) }
+            return ps.foldRight(ownSelf(r, objTy)) { (p, inline), acc -> TFun(p, acc, inline) }
         }
         val (p, r) = asFun(t, n)
         assign(objTy, p, n, "self")
-        return r
+        return ownSelf(r, objTy)
     }
+
+    /** 推測した既定の実装の戻り値が Self なら、trait ではなく、実装した型にする */
+    private fun ownSelf(r: Ty, objTy: Ty): Ty =
+        if (!guessing) r else recView(objTy)?.def?.ancestors()?.flatMap { it.traits }?.fold(r) { x, d -> substSelf(x, d, objTy) } ?: r
 
     // ---------- 分解 ----------
 
@@ -2513,7 +2639,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeCall -> {
             val t = try { inferCall(n, env) } catch (e: CakeError) { noteInline(n, env, null); throw e }
             noteInline(n, env, t)
-            t
+            if (guessing) { notePassed(n, env); guessResult(n, env, t) } else t
         }
         is NodeReturn -> {
             val f = env.fn ?: err(n, "return は引数付きの関数 { x | ... } の中でのみ使えます")
@@ -2556,7 +2682,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeDollarSubject -> {
             // $x の左辺: self に x があれば self、なければ it（静的に決まらなければ実行時に）
             val st = infer(n.self, env)
-            if (n.name == CakeCheck.CARET) { caretTypes += selfOr(st, n.self); return infer(n.it, env) }
+            if (n.name == CakeCheck.CARET) { caret(st); return infer(n.it, env) }
             when (staticHasMember(st, n.name)) {
                 true -> { subjectChoice[n] = 0; st }
                 false -> { subjectChoice[n] = 1; infer(n.it, env) }
@@ -2926,7 +3052,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         def.defaults += n.defaultNames
         (n.body as? NodeBlock)?.children?.filterIsInstance<NodeVarDecl>()?.forEach { def.defaultDecls[it.name] = it }
         val prev = declName
-        try { checkNsBody(def.ns, n.body, envT, null) } finally { declName = prev }
+        try { checkNsBody(def.ns, n.body, envT, null, TTrait(def, def.params, isSelf = true)) } finally { declName = prev }
         generalize(def)
         return TTypeValue(TypeEntity.Trait(def))
     }
@@ -3335,7 +3461,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
             is TNs -> t.ns to null
             is TTypeValue -> {
                 (t.of as? TypeEntity.Trait)?.let { e -> // 型引数のある trait への追加: T! は trait の型引数
-                    checkNsBody(e.def.ns, n.body, traitEnv(e.def, env), null)
+                    checkNsBody(e.def.ns, n.body, traitEnv(e.def, env), null, TTrait(e.def, e.def.params, isSelf = true))
                     generalize(e.def)
                     return TNs(e.def.ns)
                 }

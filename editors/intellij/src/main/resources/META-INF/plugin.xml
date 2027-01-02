@@ -22,6 +22,7 @@
         <lang.foldingBuilder language="Cake" implementationClass="org.crpth.cake.idea.CakeFolding"/>
         <lang.psiStructureViewFactory language="Cake" implementationClass="org.crpth.cake.idea.CakeStructure"/>
         <completion.contributor language="Cake" implementationClass="org.crpth.cake.idea.CakeCompletion"/>
+        <typedHandler implementation="org.crpth.cake.idea.CakeAutoPopup"/>
         <lang.documentationProvider language="Cake" implementationClass="org.crpth.cake.idea.CakeDocumentation"/>
         <vetoRenameCondition implementation="org.crpth.cake.idea.CakeRenameVeto"/>
         <configurationType implementation="org.crpth.cake.idea.CakeRunType"/>

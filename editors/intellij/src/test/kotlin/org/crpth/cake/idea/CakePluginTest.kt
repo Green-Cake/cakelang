@@ -118,8 +118,27 @@ class CakePluginTest : BasePlatformTestCase() {
         assertEquals(listOf("a", "k"), completeReal("let R: [a@Int] {\n    let m: { self | $<caret> }\n    let k: { self | 1 }\n}").filter { it.length == 1 && it != "m" })
         completeReal("#(1, 2)$<caret>").let { assertTrue("$it", "size" in it && "map" in it && "name" !in it) }
         completeReal("\"a\"$<caret>").let { assertTrue("$it", "length" in it && "splitBy" in it && "wait" !in it) }
+        // 次の $ の前、文の途中、<型> の前でも、全体が読める
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>\$length ~ outln"))
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>\n\"a\" ~ outln"))
         // 型が分からなければ、名前だけで探す
         completeReal(p + "let f: { x | x$<caret> }").let { assertTrue("$it", "age" in it && "other" in it) }
+    }
+
+    /** 型注釈のない self と引数の型は、本体の型と、渡した値から推測する */
+    fun testGuessedCompletion() {
+        val p = "let P: [name@String, age@Int] {\n    let next: { self | self ~ [age: 1] }\n}\nlet p: (\"a\", 1) ~ P\n"
+        val all = listOf("name", "age", "next")
+        assertEquals(all, completeReal(p + "p ~ { x | x$<caret> }"))
+        assertEquals(all, completeReal(p + "let f: { n, x | x$<caret> }\n(1, p) ~ f"))
+        assertEquals(all, completeReal(p + "let f: { xs | xs\$map { x | x$<caret> } }\n#(p) ~ f"))
+        assertEquals(all, completeReal(p + "p\$next$<caret>"))
+        assertEquals(all, completeReal(p + "let id: { x | x }\n(p ~ id)$<caret>"))
+        assertEquals(listOf("k", "d"), completeReal("let T: trait {\n    let k@Self -> Int\n    let d: { self | self$<caret> }\n}"))
+        assertEquals(listOf("a", "b"), completeReal("let A: [a@Int] { let b: { self | 1 } }\nlet B: [a@Int] <- A[a] {\n    impl let b: { self | super$<caret> }\n}"))
+        completeReal("let df: \"a.csv\" ~ IO.readCsv\n(3 ~ df\$head)$<caret>").let { assertTrue("$it", "titles" in it && "select" in it && "name" !in it) }
+        // 推測は補完と型の表示だけで使い、型エラーは出さない
+        assertEquals(emptyList<String>(), check("let P: [a@Int] { let m: { self | self\$b } }\nlet f: { x | x\$zz }\n(1 ~ P) ~ f"))
     }
 
     private fun doc(text: String): String? {

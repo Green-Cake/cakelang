@@ -1,10 +1,12 @@
 package org.crpth.cake.idea
 
+import com.intellij.codeInsight.AutoPopupController
 import com.intellij.codeInsight.completion.CompletionContributor
 import com.intellij.codeInsight.completion.CompletionParameters
 import com.intellij.codeInsight.completion.CompletionResultSet
 import com.intellij.codeInsight.completion.PrioritizedLookupElement
 import com.intellij.codeInsight.editorActions.SimpleTokenSetQuoteHandler
+import com.intellij.codeInsight.editorActions.TypedHandlerDelegate
 import com.intellij.codeInsight.lookup.LookupElementBuilder
 import com.intellij.icons.AllIcons
 import com.intellij.ide.structureView.StructureViewBuilder
@@ -24,6 +26,7 @@ import com.intellij.navigation.ItemPresentation
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Condition
 import com.intellij.pom.Navigatable
 import com.intellij.psi.PsiElement
@@ -81,6 +84,15 @@ class CakeStructure : PsiStructureViewFactory {
         override fun getPresentation(): ItemPresentation = (e as com.intellij.navigation.NavigationItem).presentation!!
         override fun getChildren(): Array<TreeElement> =
             (if (e is CakeFile) CakeScopes.declared(e) else CakeScopes.membersOf(e as CakeNamed)).map(::Node).toTypedArray()
+    }
+}
+
+/** $ を打ったら、すぐに補完の一覧を出す（. と文字は、IDE がもともと出す）*/
+class CakeAutoPopup : TypedHandlerDelegate() {
+    override fun checkAutoPopup(c: Char, project: Project, editor: Editor, file: PsiFile): Result {
+        if (c != '$' || file !is CakeFile) return Result.CONTINUE
+        AutoPopupController.getInstance(project).scheduleAutoPopup(editor)
+        return Result.STOP
     }
 }
 

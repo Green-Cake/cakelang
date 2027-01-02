@@ -103,6 +103,9 @@ class CakeRuntime(
     /** out と outln の書き先。null なら標準出力 */
     var output: ((String) -> Unit)? = null
 
+    /** in の読み元。null なら標準入力（output があるときは使えない）*/
+    var input: (() -> String)? = null
+
     /** 関数の呼び出しを見張るもの（ブラウザーで試すページで、深い再帰と終わらない計算を止めるため）。普段は null */
     var watch: CallWatch? = null
 
@@ -268,7 +271,7 @@ class CakeRuntime(
 
         })
 
-        define("in", func { if (output != null) throw RuntimeException("ここでは in（キーボードからの入力）は使えません") else readln() })
+        define("in", func { input?.invoke() ?: if (output != null) throw RuntimeException("ここでは in（キーボードからの入力）は使えません") else readln() })
 
         // ブロックの値か、中で起きた例外を Result に包む
         define("try", func { block -> BuiltinResult.attempt { (block as? CakeFunction ?: throw RuntimeException("try には関数（{ … }）を渡してください")).run(Unit) } })

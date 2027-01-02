@@ -951,7 +951,8 @@ object CakeLinker {
 
     // ---- 収集 ----
 
-    fun collect(src: CakeSourceSet): ProgramAst {
+    /** imports … 対話モードで、前の入力から引き継ぐ use（読み終えると、今回の分も入る）*/
+    fun collect(src: CakeSourceSet, imports: Imports? = null): ProgramAst {
         val files = ArrayList<SourceUnit>()
         val fileIndex = HashMap<String, Int>()
         val nodes = ArrayList<INode>()
@@ -967,7 +968,7 @@ object CakeLinker {
 
         fun load(key: String): Int = fileIndex.getOrPut(key) {
             val (display, text) = src.read(key)
-            files += SourceUnit(key, display, text, CakeParser(text, display, reader(key)).parse())
+            files += SourceUnit(key, display, text, CakeParser(text, display, reader(key), imports.takeIf { key == src.mainKey }).parse())
             files.size - 1
         }
 

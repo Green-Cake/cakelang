@@ -15,10 +15,10 @@ private const val DICT_FILE = "dict"
 private val DICT_NAMES = setOf("Dict", "Set", "Dicts")
 private val DICT_MEMBERS = setOf("groupBy", "countBy")
 
-class CakeParser(input: InputStream, private val name: String = "<input>", private val uses: UseReader = UseReader.NONE) {
+class CakeParser(input: InputStream, private val name: String = "<input>", private val uses: UseReader = UseReader.NONE, private val imports: Imports? = null) {
 
-    constructor(source: String, name: String = "<string>", uses: UseReader = UseReader.NONE) :
-            this(source.byteInputStream(Charsets.UTF_8), name, uses)
+    constructor(source: String, name: String = "<string>", uses: UseReader = UseReader.NONE, imports: Imports? = null) :
+            this(source.byteInputStream(Charsets.UTF_8), name, uses, imports)
 
     object NodePositions {
         private val map: MutableMap<INode, SourcePos> =
@@ -66,6 +66,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         val used by lazy { names.uses.flatMap { BlockNames.exported(it, uses) }.toSet() }
     }
     private val blocks = ArrayList<Block>()
+    private var top: Block? = null // imports を渡されたときの、いちばん外側
     private var bodyParams: Set<String> = emptySet() // 次に読むブロックの引数
 
     /** use の後: a.b.Class か a.b.* */
@@ -94,7 +95,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         )
         if (!JavaClasses.isPublic(cls)) bad("public なクラスではありません: $path")
         val simple = segs.last()
-        block.classes[simple]?.let { if (it != cls) bad("$simple は、すでに use で取り込んでいます: ${it.replace('$', '.')}") }
+        block.classes[simple]?.let { if (it != cls && imports?.classes?.get(simple) != it) bad("$simple は、すでに use で取り込んでいます: ${it.replace('$', '.')}") }
         if (simple in block.names.declared) bad("$simple は、このブロックで宣言している名前と重なっています: $path")
         block.classes[simple] = cls
         return NodeConst(Unit)
@@ -112,7 +113,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
         for (b in blocks.asReversed()) {
             if (name in b.params) return null
             b.classes[name]?.let { return it }
-            if (name in b.names.declared || name in b.used) return null
+            if (name in b.names.declared || name in b.used || b === blocks[0] && imports?.declared?.contains(name) == true) return null
         }
         if (name in JavaClasses.rootNames) return null
         if (found.size > 1) fail("$name はどのクラスか決まりません（${found.joinToString("、") { it.replace('$', '.') }}）。使う方を use で名指ししてください")
@@ -135,6 +136,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
 
     fun parse(): NodeBlock {
         val block = statements(null)
+        imports?.let { it.classes += top!!.classes; it.packages += top!!.packages - it.packages.toSet(); it.declared += top!!.names.declared + top!!.used; it.classes.keys -= top!!.names.declared }
         if (pos < src.length) fail("予期しない文字 '${src[pos]}'")
         // @Add { … } などがあれば operators.cake を、Box を使っていれば boxing.cake を、Dict などを使っていれば dict.cake を読み込む
         val libs = listOfNotNull(Operators.FILE.takeIf { usesOperators }, Boxes.FILE.takeIf { usesBox }, DICT_FILE.takeIf { usesDict })
@@ -155,6 +157,7 @@ class CakeParser(input: InputStream, private val name: String = "<input>", priva
     // closing が null ならファイル末尾まで、'}' なら閉じ括弧の手前までを読む
     private fun statements(closing: Char?): NodeBlock {
         blocks += Block(pos, bodyParams)
+        if (blocks.size == 1 && imports != null) top = blocks[0].also { b -> b.classes += imports.classes - b.names.declared; b.packages += imports.packages }
         bodyParams = emptySet()
         try { return statementList(closing) } finally { blocks.removeAt(blocks.size - 1) }
     }

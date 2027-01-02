@@ -78,7 +78,7 @@ class CakeSession(private val output: SessionOutput) {
     private fun run(source: String, name: String): Boolean = guarded {
         for (n in (CakeParser(source, name, UseReader.files(rt.baseDir)).parse()).children) {
             val v = n.evalAt(rt)
-            if (shown(n, v)) output.value(view?.run(v) ?: v)
+            if (isShown(n, v) && (v !is CakeFunction || v is ISeq)) output.value(view?.run(v) ?: v)
         }
     }
 
@@ -94,11 +94,14 @@ class CakeSession(private val output: SessionOutput) {
         rt.scope = rt.rootScope
     }
 
-    /** 式の値を表示するか。宣言や代入、else のない if、unit と関数の値は表示しない */
-    private fun shown(n: INode, v: Any): Boolean = when (n) {
-        is NodeVarDecl, is NodeDestructure, is NodePatternDecl, is NodeAssign, is NodeUse, is NodeNamespace, is NodeImpl -> false
-        else -> v != Unit && (v !is CakeFunction || v is ISeq) && !(n is NodeCall && CakeLinker.ifShape(n, IF)?.let { it.elseFn == null } == true && BuiltinMaybe.unwrap(v).let { it == Unit || it === BuiltinMaybe.nullValue })
+    internal companion object {
+        private val IF = setOf("if")
+
+        /** 式の値を表示するか。宣言や代入、else のない if、unit の値は表示しない */
+        fun isShown(n: INode, v: Any): Boolean = when (n) {
+            is NodeVarDecl, is NodeDestructure, is NodePatternDecl, is NodeAssign, is NodeUse, is NodeNamespace, is NodeImpl -> false
+            else -> v != Unit && !(n is NodeCall && CakeLinker.ifShape(n, IF)?.let { it.elseFn == null } == true && BuiltinMaybe.unwrap(v).let { it == Unit || it === BuiltinMaybe.nullValue })
+        }
     }
 
-    private companion object { val IF = setOf("if") }
 }

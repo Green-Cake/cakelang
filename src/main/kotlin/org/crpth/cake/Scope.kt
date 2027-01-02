@@ -55,6 +55,8 @@ class Scope(val parent: Scope? = null, var prefix: String = "") {
     /** ほかのスコープの変数を、そのまま置く */
     fun adopt(name: String, v: IVariable) { vars[name] = v }
 
+    fun remove(name: String) { vars.remove(name) }
+
     fun find(name: String): IVariable? = vars[name] ?: parent?.find(name)
 
     fun findLocal(name: String): IVariable? = vars[name]

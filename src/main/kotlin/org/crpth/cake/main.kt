@@ -9,7 +9,11 @@ private val MODES = setOf("itr", "check", "run", "jar")
 fun main(args0: Array<String>) {
 
     if (args0.singleOrNull() in setOf("--version", "-v", "version")) {
-        println("Cake " + (CakeRuntime::class.java.`package`?.implementationVersion ?: "（開発版）") + "（Java " + System.getProperty("java.version") + "）")
+        println("Cake " + Repl.version() + "（Java " + System.getProperty("java.version") + "）")
+        return
+    }
+    if (args0.isEmpty()) {
+        Repl.start()
         return
     }
     // cake hello.cake は、cake run hello.cake と同じ
@@ -19,6 +23,7 @@ fun main(args0: Array<String>) {
         System.err.println(
             """
             使い方:
+              （何も付けない）             対話モード。1 行ずつ打って、すぐに結果を見る
               <file.cake>                  run と同じ
               itr   <file.cake>            インタプリタで実行する（型検査なし）
               check <file.cake>            型検査をしてからインタプリタで実行する

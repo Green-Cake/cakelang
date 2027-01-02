@@ -39,6 +39,13 @@ class VariableOverloaded(typeArgs: List<CakeType>, value: ValueTyped) : IVariabl
         version++
     }
 
+    /** typeArgs の候補を除いた写し。1 つも残らなければ null */
+    fun without(typeArgs: List<CakeType>?): VariableOverloaded? {
+        var copy: VariableOverloaded? = null
+        for ((k, v) in table) if (k != typeArgs) copy?.put(k, v) ?: run { copy = VariableOverloaded(k, v) }
+        return copy
+    }
+
     override val mutable : Boolean = false
 
     fun getDefaultValue() = getValue(emptyList())

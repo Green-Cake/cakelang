@@ -331,7 +331,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     val traitDefs = IdentityHashMap<NodeTrait, TTraitDef>()
     /** 静的に候補が決まったオーバーロードの呼び出し（target が NodeVar の NodeCall → 候補の宣言）*/
     val overloadCalls = IdentityHashMap<NodeCall, NodeVarDecl>()
-    private val checkedFiles = HashSet<Int>()
+    private val checkedFiles = HashSet<String>()
     private val hoisted = IdentityHashMap<INode, Scheme>()
     private var declName: String? = null                    // 宣言中のレコード型の名前
     val enumDefs = IdentityHashMap<NodeEnum, TEnumDef>()
@@ -658,26 +658,83 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     fun global(name: String): Binding? = root.vars[name]
 
     /** プログラム全体を検査する。エラーがあっても最後まで調べ、見つかったものをまとめて投げる（CakeError.all）*/
-    fun check(p: ProgramAst) {
+    fun check(p: ProgramAst) = checkProgram(p) { checkFiles(it) }
+
+    private inline fun checkProgram(p: ProgramAst, body: (ProgramAst) -> Unit) {
         // Maybe を使う組み込みの型は、Maybe の定義ができてから決める
         if (BuiltinResult.NAME in root.vars) resultDef
         for ((n, t) in listOf("tryInt" to INT, "tryDouble" to DOUBLE)) if (n in root.vars) root.vars[n] = Binding(Scheme(emptyList(), fn(TDyn, maybe(t))), false)
         program = p
-        checkedFiles += 0
-        for (n in p.nodes) if (n is NodeRecordType) when (val t = n.parent?.type) {
-            is NodeVar -> parentNames += t.name
-            is NodeMember -> parentNames += t.name
-            else -> {}
-        }
-        checkBlock(p.files[0].ast.children, root)
-        val inline = InlineCheck(inlineArgs) { n, message -> soft { err(n, message) } }
-        for (f in p.files) inline.check(f.ast)
+        body(p)
         if (errors.isNotEmpty()) {
             val files = errors.map { it.trace.firstOrNull()?.file }.distinct()
             val sorted = errors.sortedWith(compareBy({ files.indexOf(it.trace.firstOrNull()?.file) }, { it.trace.firstOrNull()?.line ?: 0 }, { it.trace.firstOrNull()?.col ?: 0 }))
             throw sorted[0].also { it.others += sorted.drop(1) }
         }
         dollarMembers.entries.removeIf { (n, m) -> m.decl in overridden && !(n as NodeDollar).viaSuper }
+    }
+
+    private fun checkFiles(p: ProgramAst): Ty {
+        for (n in p.nodes) if (n is NodeRecordType) when (val t = n.parent?.type) {
+            is NodeVar -> parentNames += t.name
+            is NodeMember -> parentNames += t.name
+            else -> {}
+        }
+        val before = checkedFiles.toSet()
+        checkedFiles += p.files[0].key
+        val t = checkBlock(p.files[0].ast.children, top)
+        val inline = InlineCheck(inlineArgs) { n, message -> soft { err(n, message) } }
+        for (f in p.files) if (f.key !in before) inline.check(f.ast)
+        return t
+    }
+
+    // ---------- 対話モード ----------
+
+    private var top = root // ファイル直下の環境
+    private var redeclared: Set<String> = emptySet() // 前の入力にもあって、宣言し直す名前
+
+    private fun hasFunction(n: INode): Boolean = n is NodeFunction || n is NodeMatch || CakeLinker.children(n).any { hasFunction(it) }
+
+    /** 今ある、プログラムで宣言した名前（checkMore で調べたもの）*/
+    fun declaredNames(): Set<String> = if (top === root) emptySet() else top.vars.keys.toSet()
+
+    /**
+     * 対話モードの 1 回分の入力を、前の入力の宣言が見える所で検査する。最後の文の型を返す。
+     * 宣言し直した名前は、前のものを隠す（Repl.nextScope と同じ規則）。エラーがあれば、この型検査はもう使えない
+     */
+    fun checkMore(p: ProgramAst): Ty {
+        val children = p.files[0].ast.children
+        val plain = Repl.declared(children)
+        val outer = TEnv(root)
+        val env = TEnv(outer)
+        if (top !== root) for ((n, b) in top.vars) (if (n in plain) outer else env).vars[n] = b
+        for (d in children) if (d is NodeVarDecl && d.typeArgs.isNotEmpty()) {
+            val old = env.vars.remove(d.name) ?: continue
+            if (!old.overload) { outer.vars[d.name] = old; continue }
+            val key = probe { d.typeArgs.map { typeFromNode(it, top) } }
+            val rest = old.cands.filter { c -> key == null || c.key.size != key.size || !c.key.indices.all { sameKey(c.key[it], key[it]) } }
+            if (rest.isNotEmpty()) env.vars[d.name] = Binding(old.scheme, false, overload = true, cands = rest.toMutableList())
+        }
+        for (d in children) when (d) {
+            is NodeNamespace -> if (d.name !in NodeNamespace.BUILTIN && d.name !in plain) root.vars[d.name]?.let { env.vars.putIfAbsent(d.name, it) }
+            is NodeVarDecl -> if (d.name in root.vars && d.name !in CakeRuntime.WEAK_NAMES) soft { err(d, "${d.name} は既に宣言されています") }
+            else -> {}
+        }
+        top = env
+        redeclared = outer.vars.keys.toSet()
+        var t: Ty = UNIT
+        return checkProgram(p) { t = checkFiles(it) }.let { t }
+    }
+
+    private fun sameKey(a0: Ty, b0: Ty): Boolean {
+        val a = prune(a0)
+        val b = prune(b0)
+        return when (a) {
+            is TRec -> b is TRec && a.def === b.def
+            is TEnum -> b is TEnum && a.def === b.def
+            is TTrait -> b is TTrait && a.def === b.def
+            else -> showTy(a) == showTy(b)
+        }
     }
 
     // ---------- エラー ----------
@@ -1195,6 +1252,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
                 continue
             }
             if (c is NodeVarDecl && c.typeAnn == null && c.typeArgs.isEmpty() && !env.vars.containsKey(c.name)) {
+                if (env === top && c.name in redeclared && !hasFunction(c.init)) continue // let x: x + 1 の右の x は、前の入力の x
                 // 型注釈のない let: 宣言より前（関数の本体からの再帰など）の参照は Dyn
                 env.vars[c.name] = Binding(Scheme(emptyList(), TDyn), c.mutable, selfChainOfInit(c.init), c, forward = true)
                 continue
@@ -2270,7 +2328,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
     /** 検査しない prelude.cake の関数で、値の型が分からないと困るもの（CakeCheck が dataframe を読み込ませる）*/
     private fun preludeMember(n: NodeMember): Ty {
         if (n.name != "readCsv" || (n.target as? NodeVar)?.name != "IO") return TDyn
-        return (root.vars["DataFrame"]?.let { prune(it.scheme.ty) } as? TTypeValue)?.let { fn(TDyn, entityTy(it.of)) } ?: TDyn
+        return (top.find("DataFrame")?.let { prune(it.scheme.ty) } as? TTypeValue)?.let { fn(TDyn, entityTy(it.of)) } ?: TDyn
     }
 
     private var rereading = 0
@@ -2745,7 +2803,7 @@ class CakeTypeChecker(runtimeNames: Set<String>, private val rt: CakeRuntime? = 
         is NodeNamespace -> namespace(n, env)
         is NodeUse -> {
             val idx = program.useTarget[n] ?: err(n, "use の読み込み先が分かりません: ${n.path}")
-            if (checkedFiles.add(idx)) checkBlock(program.files[idx].ast.children, env)
+            if (checkedFiles.add(program.files[idx].key)) checkBlock(program.files[idx].ast.children, env)
             UNIT
         }
         is NodeClassRef -> {

@@ -51,6 +51,14 @@ fun interface UseReader {
     }
 }
 
+/** 対話モードで、前の入力の use で取り込んだクラスとパッケージ */
+class Imports(from: Imports? = null) {
+    val classes: HashMap<String, String> = HashMap(from?.classes.orEmpty())
+    val packages: ArrayList<String> = ArrayList(from?.packages.orEmpty())
+    /** 前の入力で宣言した名前（use java.awt.* より優先する）*/
+    val declared: HashSet<String> = HashSet(from?.declared.orEmpty())
+}
+
 /** ブロックの直下で宣言される名前と、use するファイル */
 class BlockNames(val declared: Set<String>, val uses: List<String>) {
 

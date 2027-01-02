@@ -22,6 +22,7 @@ class CakeAutoPopupTest : BasePlatformTestCase() {
         val p = "let P: [alpha@Int, beta@Int]\nlet p: (1, 2) ~ P\n"
         popup(p + "p<caret>", "$").let { assertTrue("$it", it != null && "alpha" in it && "beta" in it) }
         assertEquals(listOf("alpha"), popup(p + "p<caret>", "\$al"))
+        assertEquals(listOf("alpha", "beta"), popup(p + "\"a\"$//here\np<caret>//here", "$")?.take(2))
         assertNull(popup("// p<caret>", "$"))
         assertNull(popup("\"p<caret>\"", "$"))
     }

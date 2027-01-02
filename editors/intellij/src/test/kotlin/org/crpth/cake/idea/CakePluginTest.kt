@@ -121,6 +121,9 @@ class CakePluginTest : BasePlatformTestCase() {
         // 次の $ の前、文の途中、<型> の前でも、全体が読める
         assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>\$length ~ outln"))
         assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>\n\"a\" ~ outln"))
+        // ほかの行にも書きかけの $ がある
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "p$<caret>//a\np$//b"))
+        assertEquals(listOf("name", "age", "older"), completeReal(p + "\"a\"$//a\np$<caret>//b\n(p$, p$)"))
         // 型が分からなければ、名前だけで探す
         completeReal(p + "let f: { x | x$<caret> }").let { assertTrue("$it", "age" in it && "other" in it) }
     }
@@ -156,6 +159,8 @@ class CakePluginTest : BasePlatformTestCase() {
         assertTrue(doc(f.replace("| a +", "| <caret>a +"))!!.contains("a: Int"))
         assertTrue(doc(f.replace("\$length", "\$<caret>length"))!!.contains("length: Int"))
         assertTrue(doc("#(1, 2)\$<caret>map { x | x * 2.0 }")!!.contains("map: "))
+        // 同じ行の前やほかの行に、書きかけの $ がある
+        assertTrue(doc("let n: 1\n(n\$, <caret>n) ~ outln\nn\$")!!.contains("n: Int"))
         assertNull(doc("<caret>nope ~ outln"))
     }
 

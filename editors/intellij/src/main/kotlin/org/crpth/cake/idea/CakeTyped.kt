@@ -22,10 +22,21 @@ object CakeTyped {
         while (from > 0 && Character.isJavaIdentifierPart(text[from - 1]) && text[from - 1] != '$') from--
         var to = offset
         while (to < text.length && Character.isJavaIdentifierPart(text[to]) && text[to] != '$') to++
-        val before = text.substring(0, from) + CakeCheck.CARET
+        val before = named(text.substring(0, from) + CakeCheck.CARET)
         // 書きかけで全体が読めなければ、ここまでを読む
-        return sequenceOf(before + text.substring(to), before + closing(before)).firstNotNullOfOrNull { t ->
+        return sequenceOf(before + named(text.substring(to)), before + closing(before)).firstNotNullOfOrNull { t ->
             CakeProblems.source(file, t)?.let { s -> attempt(s) { CakeCheck.members(it.text, it.name, it.dir, it.unsaved) } }
+        }
+    }
+
+    /** ほかの所にも書きかけの $ があると全体を読めないので、名前のない $ に仮の名前を付ける */
+    private fun named(text: String): String = buildString {
+        val lexer = CakeLexer()
+        lexer.start(text)
+        while (lexer.tokenType != null) {
+            append(text, lexer.tokenStart, lexer.tokenEnd)
+            if (lexer.tokenType == T.DOLLAR && text.getOrNull(lexer.tokenEnd)?.let(Character::isJavaIdentifierStart) != true) append("CakeNoName")
+            lexer.advance()
         }
     }
 
@@ -67,8 +78,8 @@ object CakeTyped {
             }
             else -> return null
         }
-        val offset = at.textRange.startOffset
-        val text = file.text
+        val offset = named(file.text.substring(0, at.textRange.startOffset)).length
+        val text = named(file.text)
         val line = text.substring(0, offset).count { it == '\n' } + 1
         val column = offset - (text.lastIndexOf('\n', offset - 1) + 1) + 1
         return CakeProblems.source(file, text)?.let { s -> attempt(s) { CakeCheck.typeAt(it.text, it.name, it.dir, line, column, leaf.text, param, it.unsaved) } }
